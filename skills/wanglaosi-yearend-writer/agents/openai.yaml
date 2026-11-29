@@ -1,0 +1,4 @@
+interface:
+  display_name: "王老思年终述职笔杆子"
+  short_description: "基于年度事实库写去AI味年终总结，支持Word模板克隆套用并版本化交付"
+  default_prompt: "请使用 $wanglaosi-yearend-writer 基于我的年度工作事实库（或我提供的素材/草稿）撰写去 AI 味且事实可溯源的年终总结；如果我附带了 Word (.docx) 模板，请只读识别模板槽位并克隆套用。请严格遵守：原资料、原稿与模板绝对只读不覆盖；通过守门脚本将全部产出按版本保存在独立工作区，并在成稿与 ppt_handoff.md 成形后执行统一原文终审。"

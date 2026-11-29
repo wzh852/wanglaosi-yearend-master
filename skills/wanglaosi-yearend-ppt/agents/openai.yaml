@@ -1,0 +1,4 @@
+interface:
+  display_name: "王老思年终述职 PPT 引擎"
+  short_description: "承接写作交接稿，零依赖直出原生 .pptx 或识别克隆企业/学校模板"
+  default_prompt: "请使用 $wanglaosi-yearend-ppt 读取我最新有效的写作交付 ppt_handoff.md，先检查上游未被涉密撤销；如果我提供了 .pptx 模板，请通过只读识别并克隆套用模板母版、配色、备注与原生图表，否则生成默认主题的原生可编辑 .pptx 述职幻灯片（含演讲者备注与可读HTML预览），并通过守门脚本发布到独立 PPT交付/版本_vN/ 目录。"

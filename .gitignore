@@ -1,0 +1,19 @@
+# Runtime outputs & caches
+.cache/
+年度总结工作区/
+output/
+*.tmp
+tmp_*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Packaging output
+dist/
+
