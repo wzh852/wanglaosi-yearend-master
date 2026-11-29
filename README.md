@@ -6,13 +6,16 @@
 
 ---
 
-## 一、套件包含什么
+## 一、套件包含什么（1 个总控主入口 + 3 个独立子技能）
+
+> 平时使用**永远只需要认准 `wanglaosi-yearend-master`（主入口）**，它会自动判断你的意图（出全套、只整理台账、只写总结 Word 或只做 PPT）并按需串联下游，不需要你自己记住 3 个子 Skill 怎么切换。
 
 | Skill | 定位 | 独立使用场景 | 主要产物（均按版本独立归档） |
 | --- | --- | --- | --- |
-| **`wanglaosi-yearend-organizer`** | **文档整理与事实建库** | 杂乱文件夹盘点（内置 `pypdf`/`xlrd`，支持 `.pdf`/`.xls`/`.docx`/`.xlsx`/`.pptx`/`.zip`/识图队列/表格体检算式/个人汇报语气画像） | 工作区根：`facts.jsonl` + `meta.json` + `user_decisions.json`；版本包 `整理交付/版本_vN/`：`年度工作事实库.md`、`年度工作台账.csv`（UTF-8 BOM + 公式隔离）、`文件归类与忽略清单.md` |
-| **`wanglaosi-yearend-writer`** | **述职写作、苛刻纠错与终审导出** | 承接事实库与个人汇报语气画像出稿、同模型子 Agent 最多 2 轮苛刻纠错、默认无损导出 Word `.docx`（支持指定 Word `.docx` 模板只读识别与克隆套用，保留分节/页眉/红头/表格，并按需导 HTML/TXT/PDF） | 版本包 `写作交付/版本_vN/`：`年终总结_工作稿/终稿.md`、`.docx`（及可选导出格式/`docx_template_plan.json`）、`待补充数据与核验清单.md`、`ppt_handoff.md` |
-| **`wanglaosi-yearend-ppt`** | **汇报型原生可编辑 PPT 生成** | 承接 `ppt_handoff.md`（或独立交接稿），零外部依赖直出可编辑 `.pptx`，或只读识别并克隆套用用户提供的 `.pptx` 模板（保留母版、深层组合、备注与原生图表+嵌表同步）+ 单文件 HTML 演讲者预览 | 版本包 `PPT交付/版本_vN/`：`年终述职汇报.pptx`、`述职演示_演讲者预览.html`、`deck.json` / `template_plan.json` |
+| **`wanglaosi-yearend-master`** | **唯一默认总控主入口**（MIT） | 接收一句话诉求，自动判断起点与终点并协调下游；缺某项子技能时精确引导 | 路由编排层（不复制代码，保持 MIT / AGPL-3.0 协议清晰） |
+| **`wanglaosi-yearend-organizer`** | **文档整理与事实建库**（MIT） | 杂乱文件夹盘点（内置 `pypdf`/`xlrd`，支持 `.pdf`/`.xls`/`.docx`/`.xlsx`/`.pptx`/`.zip`/识图队列/表格体检算式/个人汇报语气画像） | 工作区根：`facts.jsonl` + `meta.json` + `user_decisions.json`；版本包 `整理交付/版本_vN/`：`年度工作事实库.md`、`年度工作台账.csv`（UTF-8 BOM + 公式隔离）、`文件归类与忽略清单.md` |
+| **`wanglaosi-yearend-writer`** | **述职写作、苛刻纠错与终审导出**（MIT） | 承接事实库与个人汇报语气画像出稿、同模型子 Agent 最多 2 轮苛刻纠错、默认无损导出 Word `.docx`（支持指定 Word `.docx` 模板只读识别与克隆套用，保留分节/页眉/红头/表格，并按需导 HTML/TXT/PDF） | 版本包 `写作交付/版本_vN/`：`年终总结_工作稿/终稿.md`、`.docx`（及可选导出格式/`docx_template_plan.json`）、`待补充数据与核验清单.md`、`ppt_handoff.md` |
+| **`wanglaosi-yearend-ppt`** | **汇报型原生可编辑 PPT 生成**（AGPL-3.0） | 承接 `ppt_handoff.md`（或独立交接稿），零外部依赖内置三套改编自 [大师的 AI 小灶 `dashi-ppt-skill`](https://github.com/chuspeeism/dashi-ppt-skill) 的精装主题（冷白调研/深色图谱/深蓝杂志）直出可编辑 `.pptx`，或只读克隆用户 `.pptx` 模板 + HTML 演讲者预览 | 版本包 `PPT交付/版本_vN/`：`年终述职汇报.pptx`、`述职演示_演讲者预览.html`、`deck.json` / `template_plan.json` |
 
 ### 为什么不直接“丢一个文件夹给 AI 写总结”？
 1. **文件 `mtime` 是骗人的**：两个月后改一个错别字、微信传一次文件，`mtime` 就会刷新；本套件以**工作事项与业务期间**为主轴，不盲信文件时间。
@@ -37,23 +40,21 @@
 
 ---
 
-## 三、手工安装方式（暂不提供 `npx` 一键安装）
+## 三、手工安装方式（需将 4 个目录放到同一技能根下）
 
-`skills/` 下的三个技能包已各自打包同款 `scripts/workspace_guard.py`、`LICENSE` 与 `THIRD_PARTY_LICENSES.md`，可分别或同时复制到目标客户端目录独立运行：
+`skills/` 下的四个技能包已各自打包 `LICENSE`（三个工具技能亦内置同款自适应运行器），请**整组**复制到你当前使用的 Agent 客户端技能目录中：
 
 - **Claude Code**：复制到 `~/.claude/skills/`（或项目内 `.claude/skills/`）
   ```bash
-  cp -R skills/wanglaosi-yearend-organizer ~/.claude/skills/
-  cp -R skills/wanglaosi-yearend-writer ~/.claude/skills/
-  cp -R skills/wanglaosi-yearend-ppt ~/.claude/skills/
+  cp -R skills/wanglaosi-yearend-* ~/.claude/skills/
   ```
 - **Codex**：复制到 `${CODEX_HOME:-$HOME/.codex}/skills/`
   ```bash
-  cp -R skills/wanglaosi-yearend-organizer "${CODEX_HOME:-$HOME/.codex}/skills/"
-  cp -R skills/wanglaosi-yearend-writer "${CODEX_HOME:-$HOME/.codex}/skills/"
-  cp -R skills/wanglaosi-yearend-ppt "${CODEX_HOME:-$HOME/.codex}/skills/"
+  cp -R skills/wanglaosi-yearend-* "${CODEX_HOME:-$HOME/.codex}/skills/"
   ```
-- **Cursor / Antigravity**：复制到对应全局或工作区技能目录（如 `.agents/skills/` 或 `~/.gemini/config/skills/`）。
+- **Cursor / Antigravity / WorkBuddy / 豆包工作等任意本地 Agent**：
+  - 将 `skills/` 下全部 4 个目录整组放进当前客户端自己的 skills 目录（如 `~/.workbuddy/skills/`、`.agents/skills/`、`~/.gemini/config/skills/` 等）；
+  - 或在 GUI 侧栏导入框中依次导入离线包 `侧栏导入/` 里的 4 个单 Skill `.zip`。
 
 ---
 
@@ -71,7 +72,7 @@
 ### 3. 免安装内置支持、跨平台与无 Python 离线分发说明
 - **零外部安装直接可用（支持 Python 3.8+ 与 macOS / Linux / Windows）**：三个 Skill 的代码**完全一致**，并通过内置自适应运行器 `scripts/run_py.sh`（macOS/Linux）和 `scripts/run_py.cmd`（Windows）优先检测并复用本机已有 Python（3.8+ 均可，高版本优先；Organizer 内置纯 Python `pypdf 7.2` 需 3.10+，3.8/3.9 下 macOS 自动改用 `PDFKit`，`xlrd` 与原生 `.docx`/`.pptx` 读写及生成全版本均原生支持）。
 - **第三方致谢**：This product includes software developed by David Giffin `<david@giffin.org>` (via vendored `xlrd`)；完整清单见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
-- **发给没有 Python 且无网络的电脑（方案 2 按系统分包）**：在打包机执行 `bash packaging/build_portable_bundle.sh --platform macos-arm64|windows-x64 <输出目录>`（说明见 [packaging/README.md](packaging/README.md)），打出包含完全一致的 `skills/` + 对应平台 `offline_runtime/` 离线包与一键 `install.sh` / `install.cmd` 的分发文件夹；对方本机已有 Python 则直接复用，没有 Python 则零联网自动解压离线运行时后直接运行。
+- **发给没有 Python 且无网络的电脑（1 主 + 3 子 + `侧栏导入/` + 离线运行时）**：在打包机执行 `bash packaging/build_portable_bundle.sh --platform macos-arm64|windows-x64 <输出目录>`（说明见 [packaging/README.md](packaging/README.md)）。安装器**不预设猜谜任何客户端路径**：让当前 Agent 先读取自己真实的技能目录后传 `install.sh --target "<目录>"`（或 `--runtime-only` 就地执行）；电脑小白也可直接双击 `点我准备离线环境.command` / `Start_Offline_Setup.cmd` 或从 `侧栏导入/` 逐个导进 GUI。
 
 ---
 
@@ -83,4 +84,9 @@
 python3 -B tests/run_validation.py
 ```
 
-真实大模型客户端的依从性对抗验收用例见 [docs/COMPLIANCE_EVAL.md](docs/COMPLIANCE_EVAL.md)。开源协议：[MIT License](LICENSE)。
+真实大模型客户端的依从性对抗验收用例见 [docs/COMPLIANCE_EVAL.md](docs/COMPLIANCE_EVAL.md)。
+
+### 开源协议（按 Skill 分目录授权）
+
+- `skills/wanglaosi-yearend-master/`、`skills/wanglaosi-yearend-organizer/` 与 `skills/wanglaosi-yearend-writer/`：**[MIT License](LICENSE)**
+- `skills/wanglaosi-yearend-ppt/`：**[GNU AGPL-3.0](skills/wanglaosi-yearend-ppt/LICENSE)**（内置主力视觉主题引用并改编自开源项目 [`chuspeeism/dashi-ppt-skill`](https://github.com/chuspeeism/dashi-ppt-skill) 的 `theme07` / `theme06` / `theme09`，完整说明见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) 与 [PPT Skill 许可说明](skills/wanglaosi-yearend-ppt/THIRD_PARTY_LICENSES.md)）

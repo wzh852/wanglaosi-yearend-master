@@ -140,7 +140,7 @@ def _build_template_html_preview_bytes(
         preview_slides.append(preview_slide)
 
     return builder.build_html_preview_bytes({
-        "theme": "workplace_clean",
+        "theme": "dashi_research_light",
         "meta": {"title": title},
         "slides": preview_slides,
     })
@@ -276,7 +276,33 @@ def _check_protected_inputs_disjoint(out_dir: Path, protected_inputs: List[str],
                 raise wg.WorkspaceError("OVERWRITE_FORBIDDEN", f"Protected input file would be overwritten: {p_res}")
 
 
-def _inspect_writer_workspace_readonly(writer_dir: Path) -> Dict[str, Any]:
+def _match_writer_release_selector(writer_res: Path, rel: Dict[str, Any], selector: str) -> bool:
+    """Match an explicit --writer-release selector against release_id, vN, 版本_vN, or enclosed handoff path."""
+    req = str(selector or "").strip()
+    if not req:
+        return False
+    ver = str(rel.get("version") or "").strip()
+    rel_id = str(rel.get("release_id", ""))
+    rel_dir = str(rel.get("rel_dir", ""))
+    candidates = {rel_id}
+    if ver:
+        candidates.add(ver)
+        m_num = re.search(r"(\d+)$", ver)
+        if m_num:
+            n_str = m_num.group(1)
+            candidates.update({f"v{n_str}", f"V{n_str}", f"版本_v{n_str}", n_str})
+    if req in candidates or req.rstrip("/\\") == rel_dir.rstrip("/\\"):
+        return True
+    try:
+        req_p = Path(req).expanduser().resolve()
+        rel_abs = (writer_res / rel_dir).resolve()
+        handoff_abs = (rel_abs / "ppt_handoff.md").resolve()
+        return req_p in (rel_abs, handoff_abs)
+    except OSError:
+        return False
+
+
+def _inspect_writer_workspace_readonly(writer_dir: Path, writer_release: str = "") -> Dict[str, Any]:
     """
     Inspect external Writer workspace completely read-only (zero locks, zero cache/temp writes).
     Inherits protected_source_dirs and protected_input_files bound to the selected release and verifies upstream Organizer store.
@@ -285,11 +311,30 @@ def _inspect_writer_workspace_readonly(writer_dir: Path) -> Dict[str, Any]:
     writer_res = Path(ro["actual_output_dir"])
     if ro["has_unfinalized"]:
         raise wg.WorkspaceError("UPSTREAM_WRITER_UNAVAILABLE", f"Upstream Writer '{writer_res}' has unfinalized publish.")
-    if not ro["active_releases"]:
-        code = "UPSTREAM_WRITER_REVOKED" if ro["revoked_releases"] else "UPSTREAM_WRITER_NOT_FOUND"
-        raise wg.WorkspaceError(code, f"No intact active Writer release found in '{writer_res}'.")
 
-    latest = ro["active_releases"][-1]
+    req_rel = str(writer_release or "").strip()
+    if req_rel:
+        for rr in ro["revoked_releases"]:
+            if _match_writer_release_selector(writer_res, rr, req_rel):
+                raise wg.WorkspaceError(
+                    "UPSTREAM_WRITER_REVOKED",
+                    f"Specified Writer release '{req_rel}' in '{writer_res}' has been revoked ({rr.get('revoked_reason') or rr.get('release_id')}).",
+                )
+        matched_active = [ar for ar in ro["active_releases"] if _match_writer_release_selector(writer_res, ar, req_rel)]
+        if not matched_active:
+            for ur in ro.get("unavailable_releases", []):
+                if _match_writer_release_selector(writer_res, ur, req_rel):
+                    raise wg.WorkspaceError("UPSTREAM_WRITER_UNAVAILABLE", f"Specified Writer release '{req_rel}' is unavailable: {ur.get('unavailable_reason', '')}")
+            raise wg.WorkspaceError(
+                "UPSTREAM_WRITER_RELEASE_NOT_FOUND",
+                f"Specified Writer release '{req_rel}' not found among active releases in '{writer_res}'.",
+            )
+        latest = matched_active[-1]
+    else:
+        if not ro["active_releases"]:
+            code = "UPSTREAM_WRITER_REVOKED" if ro["revoked_releases"] else "UPSTREAM_WRITER_NOT_FOUND"
+            raise wg.WorkspaceError(code, f"No intact active Writer release found in '{writer_res}'.")
+        latest = ro["active_releases"][-1]
     meta = latest.get("metadata") or {}
     rel_dir = latest["rel_dir"]
     handoff_p = writer_res / rel_dir / "ppt_handoff.md"
@@ -412,6 +457,8 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
         raise wg.WorkspaceError("INVALID_ARGS", "Specify exactly one of --writer-dir or --handoff.")
     if args.reuse_writer and not args.writer_dir:
         raise wg.WorkspaceError("CONFLICTING_WORKSPACE_ARGS", "--reuse-writer requires --writer-dir.")
+    if getattr(args, "writer_release", "") and not args.writer_dir:
+        raise wg.WorkspaceError("CONFLICTING_WORKSPACE_ARGS", "--writer-release requires --writer-dir.")
 
     protected_sources = [str(Path(s).expanduser().resolve()) for s in (args.sources or []) if s != ""]
     winfo: Dict[str, Any] = {}
@@ -419,7 +466,7 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
 
     if args.writer_dir:
         wdir = Path(args.writer_dir).expanduser()
-        winfo = _inspect_writer_workspace_readonly(wdir)
+        winfo = _inspect_writer_workspace_readonly(wdir, writer_release=getattr(args, "writer_release", ""))
         for sd in winfo["source_dirs"]:
             if sd not in protected_sources:
                 protected_sources.append(sd)
@@ -432,7 +479,7 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
         if enc_wr is not None:
             raise wg.WorkspaceError(
                 "USE_WRITER_DIR_INSTEAD",
-                f"交接稿 '{hp}' 位于写作工作区 '{enc_wr}' 内，请改用 '--writer-dir \"{enc_wr}\"' 以保持事实库、draft 门禁与撤销联动。",
+                f"交接稿 '{hp}' 位于写作工作区 '{enc_wr}' 内，请改用 '--writer-dir \"{enc_wr}\" --writer-release \"{hp}\"' 以精确锁定所选版本并保持事实库、draft 门禁与撤销联动。",
             )
         handoff_file = hp
         mode = "standalone_handoff"
@@ -960,7 +1007,7 @@ def cmd_build_and_deliver(args: argparse.Namespace) -> int:
             rel_meta = {
                 "mode": pstate.get("mode", "writer_release"),
                 "template_mode": False,
-                "theme": deck.get("theme", "workplace_clean"),
+                "theme": deck.get("theme", "dashi_research_light"),
                 "slide_count": len(deck["slides"]),
                 "doc_kind": req_kind,
                 "writer_dir": pstate.get("writer_dir", ""),
@@ -1070,6 +1117,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_prep = sub.add_parser("prepare-workspace", help="Bind read-only Writer release/handoff and resolve PPT output workspace")
     p_prep.add_argument("--writer-dir", default="", help="Writer workspace directory to inspect read-only")
+    p_prep.add_argument("--writer-release", default="", help="Optional specific Writer release_id, vN, or ppt_handoff.md path inside --writer-dir")
     p_prep.add_argument("--handoff", default="", help="Standalone ppt_handoff.md path")
     p_prep.add_argument("--template", default="", help="Optional read-only .pptx template to inspect and clone")
     p_prep.add_argument("--output", default="", help="Optional output workspace directory")

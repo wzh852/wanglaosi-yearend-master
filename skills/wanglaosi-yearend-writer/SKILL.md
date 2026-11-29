@@ -1,6 +1,6 @@
 ---
 name: wanglaosi-yearend-writer
-description: 基于《年度工作事实库》（facts.jsonl + meta.json + user_decisions.json）或用户直接粘贴的工作素材，撰写、改写并去 AI 味润色中文年终总结、述职报告与口头讲稿，支持普通职场、机关国企与务实通用三类文风，产出预留给未来 PPT Skill 的 ppt_handoff.md，并在所有改写与交接生成之后执行统一的原文终审对证。若用户需要从杂乱文件夹扫描整理原始文档，请先调用 wanglaosi-yearend-organizer。
+description: 年终总结写作、去 AI 味润色、原文终审与 Word 导出子技能（通常由总控主入口 wanglaosi-yearend-master 调度，也可在用户明确“仅写总结/润色文案/导出 Word”时独立触发）。基于《年度工作事实库》或用户零散素材撰写述职报告、生成带引用的 ppt_handoff.md 与核验清单。
 license: MIT
 ---
 
@@ -134,4 +134,6 @@ bash "<SKILL_DIR>/scripts/run_py.sh" "<SKILL_DIR>/scripts/writer_guard.py" deliv
 EOF
 ```
 
-- 若用户未声明“只写 Word 不用做 PPT”，直接读取 `wanglaosi-yearend-ppt/SKILL.md` 并传入 `--writer-dir "<actual_output_dir>" --reuse-writer` 连续生成可编辑 PPT，最后将 **Word + PPT + 核验清单** 一次性交付给用户；仅当用户只要文稿时在此报出 `release_dir` 内产物路径收尾。
+- **交付与下游交接边界**：
+  - 若由总控主入口 `wanglaosi-yearend-master` 编排调度：**在本步将脚本返回的 `actual_output_dir`（总工作区目录）、`release_dir`、`release_id`、`files`（含 Word `.docx`、`ppt_handoff.md` 与核验清单）及 `doc_kind` 原样交回主控即收口**，由主控决定是否传入 `--writer-dir "<actual_output_dir>" --reuse-writer` 继续做 PPT，避免用户只要 Word 时多跑出 PPT。
+  - 若用户单独直接触发本 Skill 且明确要求“同时把 PPT 也做出来”：再按需加载 `wanglaosi-yearend-ppt/SKILL.md` 并传 `--writer-dir "<actual_output_dir>" --reuse-writer`；否则在此报出 `release_dir` 产物路径收尾。

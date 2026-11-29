@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """
-Pure-Python, zero-dependency, MIT-licensed presentation builder for wanglaosi-yearend-ppt.
+Pure-Python, zero-dependency, AGPL-3.0-licensed presentation builder for wanglaosi-yearend-ppt.
+
+Built-in flagship visual themes (`dashi_research_light`, `dashi_atlas_dark`, `dashi_cobalt_magazine`)
+incorporate and adapt color systems and visual styling concepts from `chuspeeism/dashi-ppt-skill`
+(`theme07`, `theme06`, `theme09`, licensed under GNU AGPL-3.0: https://github.com/chuspeeism/dashi-ppt-skill),
+adapted on 2026-11-29 into native ECMA-376 OOXML + HTML rendering on top of 8 theme-agnostic
+golden-zone centering layout rules and 12 controlled composition archetypes.
 
 Generates:
 1. Native editable ECMA-376 .pptx (strictly compliant with Microsoft PowerPoint — zero repair warnings:
    full slideMaster txStyles, slideLayout clrMapOvr, notesMaster notesStyle + placeholders,
    notesSlide sldImg/body + clrMapOvr, presentation defaultTextStyle, viewProps, docProps/app.xml,
    editable text boxes, rich lead-in typography, three-line tables, native charts + xlsx styles).
-2. Self-contained single-file HTML presenter preview matching all 9 controlled layouts
+2. Self-contained single-file HTML presenter preview matching all 12 controlled layouts
    (keyboard arrows, ESC overview grid, and 'P' presenter view with timer + speaker notes).
 3. Deterministic CJK overflow / layout QA and strict OOXML package XML/rels verification.
 """
@@ -31,7 +37,114 @@ FIXED_ZIP_DT = (2026, 1, 1, 0, 0, 0)
 FONT_LATIN = "PingFang SC"
 FONT_EA = "微软雅黑"
 
+def _wcag_luminance(hex_color: str) -> float:
+    """Compute W3C WCAG 2.2 relative luminance (0.0 .. 1.0)."""
+    h = str(hex_color or "").strip().lstrip("#")
+    if len(h) != 6:
+        return 0.0
+    try:
+        vals = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    except ValueError:
+        return 0.0
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in vals]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _wcag_contrast_ratio(hex_a: str, hex_b: str) -> float:
+    """Compute W3C WCAG 2.2 contrast ratio between two hex colors (1.0 .. 21.0)."""
+    la = _wcag_luminance(hex_a)
+    lb = _wcag_luminance(hex_b)
+    hi, lo = (la, lb) if la >= lb else (lb, la)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _contrast_on(hex_color: str, dark_hex: str = "0E110B", light_hex: str = "FFFFFF") -> str:
+    """Choose dark_hex or light_hex maximizing W3C WCAG 2.2 contrast ratio on hex_color."""
+    return dark_hex if _wcag_contrast_ratio(hex_color, dark_hex) >= _wcag_contrast_ratio(hex_color, light_hex) else light_hex
+
+
+def _readable_fg(cand_hex: str, bg_hex: str, pal: Dict[str, str]) -> str:
+    """Return cand_hex when WCAG AA (>=4.5:1) holds on bg_hex, else fallback to accent/primary."""
+    if _wcag_contrast_ratio(cand_hex, bg_hex) >= 4.5:
+        return cand_hex
+    if _wcag_contrast_ratio(pal["accent"], bg_hex) >= 4.5:
+        return pal["accent"]
+    return pal["primary"]
+
+
 THEMES: Dict[str, Dict[str, str]] = {
+    "dashi_research_light": {
+        "name": "冷白调研风（Dashi theme07 适配）",
+        "skin": "dashi_research",
+        "bg": "FAFAF6",
+        "surface": "FFFFFF",
+        "surface_tint": "F2F5EC",
+        "accent_soft": "E9FBC6",
+        "border": "E3E6DC",
+        "divider": "D6D9CE",
+        "primary": "0E110B",
+        "accent": "396E08",
+        "accent_vivid": "86D62B",
+        "accent2": "34B24A",
+        "warn_accent": "9A4E04",
+        "warn_soft": "FEF3C7",
+        "text": "1A1E16",
+        "muted": "5E6358",
+        "cover_bg": "0E110B",
+        "cover_panel": "1E2419",
+        "cover_text": "FAFAF6",
+        "cover_muted": "B7BBB0",
+        "cover_accent": "86D62B",
+        "shadow_color": "0E110B",
+    },
+    "dashi_atlas_dark": {
+        "name": "深色图谱风（Dashi theme06 适配）",
+        "skin": "dashi_atlas",
+        "bg": "0C0C0C",
+        "surface": "141414",
+        "surface_tint": "1C1C1A",
+        "accent_soft": "1D2411",
+        "border": "2B2B26",
+        "divider": "34342F",
+        "primary": "F6F6F3",
+        "accent": "C8F135",
+        "accent_vivid": "D2FB30",
+        "accent2": "3CA0FF",
+        "warn_accent": "FF5A3C",
+        "warn_soft": "2A1612",
+        "text": "E6E6DF",
+        "muted": "9A9A92",
+        "cover_bg": "0A0A0A",
+        "cover_panel": "1B1D16",
+        "cover_text": "F6F6F3",
+        "cover_muted": "9A9A92",
+        "cover_accent": "C8F135",
+        "shadow_color": "000000",
+    },
+    "dashi_cobalt_magazine": {
+        "name": "深蓝杂志风（Dashi theme09 适配）",
+        "skin": "dashi_cobalt",
+        "bg": "050B22",
+        "surface": "0F1E4A",
+        "surface_tint": "162B66",
+        "accent_soft": "173673",
+        "border": "2950AD",
+        "divider": "213C82",
+        "primary": "FFFFFF",
+        "accent": "46E3C6",
+        "accent_vivid": "4A86FF",
+        "accent2": "9F7BFF",
+        "warn_accent": "FFB27A",
+        "warn_soft": "292038",
+        "text": "E4EEFF",
+        "muted": "8FAEE8",
+        "cover_bg": "040B24",
+        "cover_panel": "142B6E",
+        "cover_text": "FFFFFF",
+        "cover_muted": "A8C3F5",
+        "cover_accent": "46E3C6",
+        "shadow_color": "000000",
+    },
     "workplace_clean": {
         "name": "普通职场清爽网格",
         "bg": "F8FAFC",
@@ -42,8 +155,8 @@ THEMES: Dict[str, Dict[str, str]] = {
         "divider": "CBD5E1",
         "primary": "1B365D",
         "accent": "2563EB",
-        "accent2": "0D9488",
-        "warn_accent": "B45309",
+        "accent2": "0F766E",
+        "warn_accent": "9A4E04",
         "warn_soft": "FEF3C7",
         "text": "0F172A",
         "muted": "475569",
@@ -183,6 +296,28 @@ def _fit_box_height(needed_h: int, min_h: int, max_h: int) -> int:
     return max(min_h, min(max_h, needed_h))
 
 
+def _content_title_layout(
+    title_str: str,
+    pal: Dict[str, str],
+    cw: int = SLIDE_W - 2 * 609600,
+) -> Tuple[int, float, int]:
+    """Return shared (box_w, size_pt, box_h) for content-slide titles across validation and rendering."""
+    skin = pal.get("skin", "")
+    box_w = cw - (520000 if skin == "dashi_cobalt" else 0)
+    box_h = 670000
+    clean_t = _clean_display_text(title_str)
+    if _visual_len(clean_t) <= 52 and _est_para_lines(clean_t, box_w, 25.5) == 1:
+        size_pt = 25.5
+    elif _est_paras_height_emu(
+        [{"text": clean_t, "size_pt": 23.0, "line_spacing": 1.18, "space_after_pt": 0}],
+        box_w,
+    ) <= box_h:
+        size_pt = 23.0
+    else:
+        size_pt = 21.5
+    return box_w, size_pt, box_h
+
+
 def validate_deck(deck: Any) -> Dict[str, Any]:
     """Deterministic content, CJK overflow, and chart-validity QA gate before build."""
     errors: List[str] = []
@@ -191,9 +326,10 @@ def validate_deck(deck: Any) -> Dict[str, Any]:
     if not isinstance(deck, dict):
         return {"ok": False, "errors": ["deck must be a JSON object"], "warnings": []}
 
-    theme = str(deck.get("theme", "workplace_clean"))
+    theme = str(deck.get("theme", "dashi_research_light"))
     if theme not in THEMES:
         errors.append(f"Unsupported theme '{theme}'; allowed: {sorted(THEMES.keys())}")
+    pal = THEMES.get(theme, THEMES["dashi_research_light"])
 
     slides = deck.get("slides")
     if not isinstance(slides, list) or not slides:
@@ -212,10 +348,27 @@ def validate_deck(deck: Any) -> Dict[str, Any]:
         title = str(sl.get("title") or sl.get("quote") or "").strip()
         if not title:
             errors.append(f"{prefix}: missing required 'title'")
-        elif _visual_len(title) > (64 if layout in ("cover", "section_divider") else (90 if layout == "statement" else 74)):
-            errors.append(
-                f"{prefix}: 标题过长可能出框 (visual_len={_visual_len(title)}), 请精简或拆页，禁止删除限定词"
+        elif layout in ("cover", "section_divider"):
+            if _visual_len(title) > 64:
+                errors.append(
+                    f"{prefix}: 标题过长可能出框 (visual_len={_visual_len(title)}), 请精简或拆页，禁止删除限定词"
+                )
+        elif layout == "statement":
+            if _visual_len(title) > 90:
+                errors.append(
+                    f"{prefix}: 标题过长可能出框 (visual_len={_visual_len(title)}), 请精简或拆页，禁止删除限定词"
+                )
+        else:
+            t_w, t_pt, t_h = _content_title_layout(title, pal)
+            t_max = 68 if pal.get("skin") == "dashi_cobalt" else 74
+            est_h = _est_paras_height_emu(
+                [{"text": _clean_display_text(title), "size_pt": t_pt, "line_spacing": 1.18, "space_after_pt": 0}],
+                t_w,
             )
+            if _visual_len(title) > t_max or est_h > t_h:
+                errors.append(
+                    f"{prefix}: 标题过长或高度超出主题标题框 ({_visual_len(title)}>{t_max} 或 {est_h}>{t_h} EMU), 请精简或拆页，禁止删除限定词"
+                )
 
         bullets = sl.get("bullets") or []
         if bullets:
@@ -597,7 +750,7 @@ def _table_graphic_frame(
         for c_i in range(ncols):
             txt = str(row[c_i]) if c_i < len(row) else ""
             bg = pal["primary"] if is_hdr else (pal["surface_tint"] if r_i % 2 == 0 else pal["surface"])
-            fg = (pal["cover_bg"] if pal["primary"] == "F8FAFC" else "FFFFFF") if is_hdr else (pal["primary"] if c_i == 0 else pal["text"])
+            fg = _contrast_on(pal["primary"], pal["cover_bg"], "FFFFFF") if is_hdr else (pal["primary"] if c_i == 0 else pal["text"])
             bold = "1" if (is_hdr or c_i == 0) else "0"
             algn = col_aligns[c_i]
             top_ln = f'<a:lnT w="25400"><a:solidFill><a:srgbClr val="{pal["primary"]}"/></a:solidFill></a:lnT>' if is_hdr else '<a:lnT><a:noFill/></a:lnT>'
@@ -806,6 +959,62 @@ def _kpi_val_font_pt(val_str: str) -> float:
     return 18.5
 
 
+def _append_theme_chrome(
+    shapes: List[str],
+    nid_fn: Any,
+    pal: Dict[str, str],
+    layout: str,
+    slide_idx: int,
+    total_slides: int,
+    is_hero: bool,
+) -> None:
+    """Append subtle theme-specific signature OOXML geometry strictly behind foreground text."""
+    skin = pal.get("skin", "")
+    mx = 609600
+    cw = SLIDE_W - 2 * mx
+    if not skin:
+        return
+    if skin == "dashi_research":
+        if is_hero:
+            # Signature lime highlight strip along right edge + thin footer barcode hint
+            shapes.append(_shape_rect(nid_fn(), "SkinSideStripe", SLIDE_W - 140000, 0, 140000, SLIDE_H, fill_hex=pal["cover_accent"], pal=pal))
+            shapes.append(_shape_rect(nid_fn(), "SkinTopGlow", mx, 250000, 1800000, 46000, fill_hex=pal["cover_accent"], pal=pal))
+        else:
+            # Top-right soft lime wash accent & signature micro-barcode left of PageNum
+            shapes.append(_shape_rect(nid_fn(), "SkinWashRight", SLIDE_W - mx - 1900000, 265000, 1900000, 52000, fill_hex=pal["accent_soft"], pal=pal))
+            shapes.append(_shape_rect(nid_fn(), "SkinVividMark", SLIDE_W - mx - 520000, 265000, 520000, 52000, fill_hex=pal["accent_vivid"], pal=pal))
+            bar_cols = ["86D62B", "34B24A", "D6D9CE", "86D62B", "EFA63A", "E8443B", "0E110B", "86D62B", "34B24A", "D6D9CE"]
+            bx = SLIDE_W - mx - 1100000 - 720000
+            for bi, bcol in enumerate(bar_cols):
+                bw = 38000 if bi % 3 == 0 else 22000
+                shapes.append(_shape_rect(nid_fn(), f"SkinBar_{bi}", bx, 6425000, bw, 115000, fill_hex=bcol, pal=pal))
+                bx += bw + 26000
+    elif skin == "dashi_atlas":
+        # Subtle architectural perimeter frame lines + vivid chartreuse corner brackets
+        frame_x = mx - 140000
+        frame_y = 180000
+        frame_w = cw + 280000
+        frame_h = SLIDE_H - 340000
+        fcol = pal["cover_panel"] if is_hero else pal["divider"]
+        shapes.append(_shape_rect(nid_fn(), "AtlasTop", frame_x, frame_y, frame_w, 12700, fill_hex=fcol, pal=pal))
+        shapes.append(_shape_rect(nid_fn(), "AtlasBot", frame_x, frame_y + frame_h, frame_w, 12700, fill_hex=fcol, pal=pal))
+        shapes.append(_shape_rect(nid_fn(), "AtlasLeft", frame_x, frame_y, 12700, frame_h, fill_hex=fcol, pal=pal))
+        shapes.append(_shape_rect(nid_fn(), "AtlasRight", frame_x + frame_w, frame_y, 12700, frame_h, fill_hex=fcol, pal=pal))
+        shapes.append(_shape_rect(nid_fn(), "AtlasCornerH", frame_x, frame_y, 520000, 32000, fill_hex=pal["accent"], pal=pal))
+        shapes.append(_shape_rect(nid_fn(), "AtlasCornerV", frame_x, frame_y, 32000, 360000, fill_hex=pal["accent"], pal=pal))
+    elif skin == "dashi_cobalt":
+        # Editorial cobalt depth plane + signature rounded square badge + mint accent rule
+        badge_fill = pal["accent_vivid"] if is_hero else pal["surface_tint"]
+        shapes.append(_shape_rect(
+            nid_fn(), "CobaltDepthBand", SLIDE_W - 2600000, 0, 2600000, SLIDE_H,
+            fill_hex=pal["cover_panel"] if is_hero else "071133", pal=pal,
+        ))
+        shapes.append(_shape_rect(
+            nid_fn(), "CobaltBadge", SLIDE_W - mx - 380000, 240000, 380000, 380000,
+            fill_hex=badge_fill, border_hex=pal["accent"], rounded=True, pal=pal, adjust_val=18000,
+        ))
+
+
 def _build_single_slide_xml(
     sl: Dict[str, Any],
     slide_idx: int,
@@ -844,6 +1053,8 @@ def _build_single_slide_xml(
 
     mx = 609600
     cw = SLIDE_W - 2 * mx  # 10972800 EMU
+    is_hero_canvas = layout in ("cover", "section_divider") or (layout == "statement" and variant == "dark")
+    _append_theme_chrome(shapes, _nid, pal, layout, slide_idx, total_slides, is_hero_canvas)
 
     # Full-canvas centered hero / divider / statement archetypes (Rule #1, #2, #5)
     if layout == "cover":
@@ -1040,21 +1251,31 @@ def _build_single_slide_xml(
 
     else:
         # Clean consistent content master header + 1px hairline motif
-        kicker = _txt(sl.get("kicker") or f"SECTION {slide_idx:02d}")
-        shapes.append(_shape_rect(_nid(), "KickerDot", mx, 305000, 44000, 150000, fill_hex=pal["accent"], pal=pal))
+        skin = pal.get("skin", "")
+        raw_kicker = _txt(sl.get("kicker") or f"SECTION {slide_idx:02d}")
+        if skin == "dashi_atlas":
+            kicker = f"[{slide_idx:02d}] {raw_kicker} _"
+        elif skin == "dashi_cobalt":
+            kicker = f"{slide_idx:02d}  ──  {raw_kicker}"
+        else:
+            kicker = raw_kicker
+        kdot_col = pal.get("accent_vivid", pal["accent"])
+        shapes.append(_shape_rect(_nid(), "KickerDot", mx, 305000, 44000, 150000, fill_hex=kdot_col, pal=pal))
         shapes.append(_shape_text_box(
-            _nid(), "Kicker", mx + 92000, 250000, 9200000, 260000,
+            _nid(), "Kicker", mx + 92000, 250000, 8200000, 260000,
             [{"text": kicker, "size_pt": 10.5, "bold": True, "color": pal["accent"], "space_after_pt": 0}],
             margin_emu=0, valign="ctr",
         ))
         title_str = _txt(sl.get("title", ""))
-        title_pt = 23.0 if _visual_len(title_str) > 52 else 25.5
+        title_w, title_pt, title_h = _content_title_layout(title_str, pal, cw)
         shapes.append(_shape_text_box(
-            _nid(), "Title", mx, 500000, cw, 670000,
+            _nid(), "Title", mx, 500000, title_w, title_h,
             [{"text": title_str, "size_pt": title_pt, "bold": True, "color": pal["primary"], "line_spacing": 1.18, "space_after_pt": 0}],
             margin_emu=0, valign="ctr",
         ))
         shapes.append(_shape_rect(_nid(), "HeaderDivider", mx, 1215000, cw, 12700, fill_hex=pal["divider"], pal=pal))
+        if skin == "dashi_cobalt":
+            shapes.append(_shape_rect(_nid(), "HeaderDividerGlow", mx, 1210000, 1400000, 25400, fill_hex=pal["accent"], pal=pal))
 
         takeaway = _txt(sl.get("takeaway") or "")
         y_top = 1365000
@@ -1344,14 +1565,15 @@ def _build_single_slide_xml(
                 scol = step_colors[si % len(step_colors)]
                 phase = _txt(st.get("phase") or f"阶段 {si+1}")
                 status = _txt(st.get("status") or "")
+                body_fg = _readable_fg(scol, pal["surface"], pal)
                 paras = [
                     {"text": _txt(st.get("heading", "")), "size_pt": 15, "bold": True, "color": pal["primary"], "space_after_pt": 8, "line_spacing": 1.22}
                 ]
                 if status:
-                    paras.append({"text": f"状态：{status}", "size_pt": 10.5, "bold": True, "color": scol, "space_after_pt": 8, "line_spacing": 1.15})
+                    paras.append({"text": f"状态：{status}", "size_pt": 10.5, "bold": True, "color": body_fg, "space_after_pt": 8, "line_spacing": 1.15})
                 pts = st.get("points") or ([st["detail"]] if st.get("detail") else [])
                 for pt in pts:
-                    paras.append(_rich_bullet_para(_txt(pt), pt_sz, pal, prefix_token="▸ ", prefix_color=scol, space_after_pt=7, line_spacing=1.32))
+                    paras.append(_rich_bullet_para(_txt(pt), pt_sz, pal, prefix_token="▸ ", prefix_color=body_fg, space_after_pt=7, line_spacing=1.32))
                 need_h = _est_paras_height_emu(paras, max(360000, col_w - 280000)) + 280000
                 max_card_need = max(max_card_need, need_h)
                 step_specs.append((scol, phase, paras))
@@ -1374,13 +1596,15 @@ def _build_single_slide_xml(
 
             for si, (scol, phase, paras) in enumerate(step_specs):
                 sx = mx + si * (col_w + gap)
+                phase_fg = _readable_fg(scol, pal["surface_tint"], pal)
                 shapes.append(_shape_text_box(
                     _nid(), f"StepPhase_{si+1}", sx + 80000, ty0, col_w - 160000, phase_h,
-                    [{"text": phase, "size_pt": 11, "bold": True, "color": scol, "align": "ctr", "space_after_pt": 0, "line_spacing": 1.1}],
+                    [{"text": phase, "size_pt": 11, "bold": True, "color": phase_fg, "align": "ctr", "space_after_pt": 0, "line_spacing": 1.1}],
                     fill_hex=pal["surface_tint"], rounded=True, margin_x=40000, margin_y=15000, valign="ctr", pal=pal,
                 ))
                 node_x = sx + (col_w - node_sz) // 2
-                node_fg = pal["cover_bg"] if scol == "F8FAFC" else "FFFFFF"
+                dark_ink = pal["cover_bg"] if _wcag_luminance(pal["cover_bg"]) < 0.05 else "0F172A"
+                node_fg = _contrast_on(scol, dark_ink, "FFFFFF")
                 shapes.append(_shape_text_box(
                     _nid(), f"StepNode_{si+1}", node_x, track_y, node_sz, node_sz,
                     [{"text": f"{si+1:02d}", "size_pt": 13, "bold": True, "color": node_fg, "align": "ctr", "space_after_pt": 0, "line_spacing": 1.0}],
@@ -1441,15 +1665,16 @@ def _build_single_slide_xml(
                 tag_y = qy + (72000 if n_rows == 2 else 95000)
                 met_y = qy + (64000 if n_rows == 2 else 85000)
                 ttl_y = qy + (280000 if n_rows == 2 else 340000)
+                tag_fg = _readable_fg(qcol, pal["surface"], pal)
                 shapes.append(_shape_text_box(
                     _nid(), f"QuadTag_{qi+1}", qx + 150000, tag_y, q_w - 1900000, 220000,
-                    [{"text": qtag, "size_pt": 10.5, "bold": True, "color": qcol, "space_after_pt": 0, "line_spacing": 1.1}],
+                    [{"text": qtag, "size_pt": 10.5, "bold": True, "color": tag_fg, "space_after_pt": 0, "line_spacing": 1.1}],
                     margin_emu=0, valign="ctr",
                 ))
                 if metric:
                     shapes.append(_shape_text_box(
                         _nid(), f"QuadMetric_{qi+1}", qx + q_w - 1720000, met_y, 1540000, 250000,
-                        [{"text": metric, "size_pt": 13.0, "bold": True, "color": qcol, "align": "r", "space_after_pt": 0, "line_spacing": 1.0}],
+                        [{"text": metric, "size_pt": 13.0, "bold": True, "color": tag_fg, "align": "r", "space_after_pt": 0, "line_spacing": 1.0}],
                         margin_emu=0, valign="ctr",
                     ))
                 shapes.append(_shape_text_box(
@@ -1573,19 +1798,21 @@ def _build_single_slide_xml(
             col_w = (cw - 320000) // 2
             rx = mx + col_w + 320000
 
+            warn_fg = _readable_fg(pal["warn_accent"], pal["warn_soft"], pal)
             l_paras = [
-                {"text": "复盘视角 · 短板与卡点", "size_pt": 10.5, "bold": True, "color": pal["warn_accent"], "space_after_pt": 4, "line_spacing": 1.1},
+                {"text": "复盘视角 · 短板与卡点", "size_pt": 10.5, "bold": True, "color": warn_fg, "space_after_pt": 4, "line_spacing": 1.1},
                 {"text": _txt(lb.get("heading", "")), "size_pt": 17.5, "bold": True, "color": pal["primary"], "space_after_pt": 14, "line_spacing": 1.2},
             ]
             for ii, it in enumerate(lb.get("items") or [], 1):
-                l_paras.append(_rich_bullet_para(_txt(it), 13.5, pal, prefix_token=f"{ii:02d}  ", prefix_color=pal["warn_accent"], space_after_pt=12, line_spacing=1.38))
+                l_paras.append(_rich_bullet_para(_txt(it), 13.5, pal, prefix_token=f"{ii:02d}  ", prefix_color=warn_fg, space_after_pt=12, line_spacing=1.38))
 
+            act_fg = _readable_fg(pal["accent"], pal["surface"], pal)
             r_paras = [
-                {"text": "行动视角 · 收口与落地", "size_pt": 10.5, "bold": True, "color": pal["accent"], "space_after_pt": 4, "line_spacing": 1.1},
+                {"text": "行动视角 · 收口与落地", "size_pt": 10.5, "bold": True, "color": act_fg, "space_after_pt": 4, "line_spacing": 1.1},
                 {"text": _txt(rb.get("heading", "")), "size_pt": 17.5, "bold": True, "color": pal["primary"], "space_after_pt": 14, "line_spacing": 1.2},
             ]
             for ii, it in enumerate(rb.get("items") or [], 1):
-                r_paras.append(_rich_bullet_para(_txt(it), 13.5, pal, prefix_token=f"{ii:02d}  ", prefix_color=pal["accent"], space_after_pt=12, line_spacing=1.38))
+                r_paras.append(_rich_bullet_para(_txt(it), 13.5, pal, prefix_token=f"{ii:02d}  ", prefix_color=act_fg, space_after_pt=12, line_spacing=1.38))
 
             need_col_h = max(
                 _est_paras_height_emu(l_paras, col_w - 380000),
@@ -1620,10 +1847,10 @@ def _build_single_slide_xml(
                 r_paras, margin_x=40000, margin_y=30000, valign="t",
             ))
 
-        # Fixed bottom footer on content slides only
+        # Fixed bottom footer on content slides only (reserve space right of FooterCite for optional theme barcode)
         if auto_cites:
             shapes.append(_shape_text_box(
-                _nid(), "FooterCite", mx, 6320000, 9600000, 320000,
+                _nid(), "FooterCite", mx, 6320000, 8800000, 320000,
                 [{"text": "事实依据：" + " ".join(auto_cites), "size_pt": 9.5, "bold": False, "color": pal["muted"], "space_after_pt": 0, "line_spacing": 1.1}],
                 margin_emu=0, valign="ctr",
             ))
@@ -1812,7 +2039,7 @@ def verify_ooxml_package(pptx_bytes: bytes) -> None:
 
 def build_pptx_bytes(deck: Dict[str, Any]) -> bytes:
     """Build deterministic, Microsoft PowerPoint compliant native editable .pptx bytes from validated deck.json."""
-    theme_id = str(deck.get("theme", "workplace_clean"))
+    theme_id = str(deck.get("theme", "dashi_research_light"))
     pal = THEMES[theme_id]
     meta = deck.get("meta") or {}
     title = str(meta.get("title") or deck["slides"][0].get("title") or "年度述职报告")
@@ -2132,14 +2359,21 @@ def build_pptx_bytes(deck: Dict[str, Any]) -> bytes:
 
 def build_html_preview_bytes(deck: Dict[str, Any]) -> bytes:
     """Single-file offline HTML presenter preview consuming the exact same deck.json across all 12 layouts."""
-    theme_id = str(deck.get("theme", "workplace_clean"))
+    theme_id = str(deck.get("theme", "dashi_research_light"))
     pal = THEMES[theme_id]
+    skin = pal.get("skin", "classic")
+    dark_ink = pal["cover_bg"] if _wcag_luminance(pal["cover_bg"]) < 0.05 else "0F172A"
+    on_primary = _contrast_on(pal["primary"], dark_ink, "FFFFFF")
+    on_accent = _contrast_on(pal["accent"], dark_ink, "FFFFFF")
+    on_accent2 = _contrast_on(pal["accent2"], dark_ink, "FFFFFF")
+    on_warn = _contrast_on(pal["warn_accent"], dark_ink, "FFFFFF")
+    accent_vivid = pal.get("accent_vivid", pal["accent"])
     meta = deck.get("meta") or {}
     title = _clean_display_text(meta.get("title") or deck["slides"][0].get("title") or "述职汇报预览")
     safe_deck_json = json.dumps(deck, ensure_ascii=False).replace("</", "<\\/")
 
     html_doc = f"""<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-skin="{html.escape(skin)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -2148,7 +2382,8 @@ def build_html_preview_bytes(deck: Dict[str, Any]) -> bytes:
   :root {{
     --bg: #{pal["bg"]}; --surface: #{pal["surface"]}; --tint: #{pal["surface_tint"]};
     --accent-soft: #{pal["accent_soft"]}; --border: #{pal["border"]}; --divider: #{pal["divider"]};
-    --primary: #{pal["primary"]}; --accent: #{pal["accent"]}; --accent2: #{pal["accent2"]};
+    --primary: #{pal["primary"]}; --accent: #{pal["accent"]}; --accent-vivid: #{accent_vivid}; --accent2: #{pal["accent2"]};
+    --on-primary: #{on_primary}; --on-accent: #{on_accent}; --on-accent2: #{on_accent2}; --on-warn: #{on_warn};
     --warn: #{pal["warn_accent"]}; --warn-soft: #{pal["warn_soft"]};
     --text: #{pal["text"]}; --muted: #{pal["muted"]};
     --cover-bg: #{pal["cover_bg"]}; --cover-panel: #{pal["cover_panel"]};
@@ -2160,24 +2395,30 @@ def build_html_preview_bytes(deck: Dict[str, Any]) -> bytes:
   .topbar button {{ background: #1f2937; color: #f9fafb; border: 1px solid #374151; border-radius: 6px; padding: 5px 12px; cursor: pointer; margin-left: 6px; }}
   .stage {{ flex: 1; display: flex; align-items: center; justify-content: center; padding: 20px; overflow: hidden; }}
   .slide {{ width: min(92vw, 1120px); aspect-ratio: 16 / 9; background: var(--bg); border-radius: 12px; box-shadow: 0 24px 60px rgba(0,0,0,0.45); padding: 26px 48px 22px; position: relative; overflow-y: auto; display: flex; flex-direction: column; }}
-  .slide.hero-dark {{ background: var(--cover-bg); color: var(--cover-text); justify-content: center; align-items: center; text-align: center; padding: 48px 72px; overflow: hidden; }}
-  .slide.hero-light {{ background: var(--bg); color: var(--primary); justify-content: center; align-items: center; text-align: center; padding: 48px 72px; overflow: hidden; }}
+  html[data-skin="dashi_research"] .slide:not(.hero-dark)::after {{ content: ""; position: absolute; top: 18px; right: 48px; width: 128px; height: 4px; background: linear-gradient(90deg, var(--accent-soft) 0%, var(--accent-vivid) 100%); border-radius: 2px; }}
+  html[data-skin="dashi_research"] .slide.hero-dark::after {{ content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 10px; background: var(--cover-accent); }}
+  html[data-skin="dashi_atlas"] .slide {{ border: 1px solid var(--divider); background-image: linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px); background-size: 36px 36px; }}
+  html[data-skin="dashi_atlas"] .slide::before {{ content: ""; position: absolute; top: 10px; left: 10px; width: 32px; height: 22px; border-top: 3px solid var(--accent); border-left: 3px solid var(--accent); pointer-events: none; }}
+  html[data-skin="dashi_cobalt"] .slide {{ background-image: radial-gradient(circle at 88% 18%, rgba(74, 134, 255, 0.22), transparent 44%), radial-gradient(circle at 14% 86%, rgba(70, 227, 198, 0.12), transparent 42%); }}
+  html[data-skin="dashi_cobalt"] .slide::before {{ content: ""; position: absolute; top: 18px; right: 48px; width: 28px; height: 28px; border-radius: 7px; background: linear-gradient(135deg, rgba(74,134,255,0.35), rgba(70,227,198,0.22)); border: 1px solid rgba(70,227,198,0.55); pointer-events: none; }}
+  .slide.hero-dark {{ background-color: var(--cover-bg); color: var(--cover-text); justify-content: center; align-items: center; text-align: center; padding: 48px 72px; overflow: hidden; }}
+  .slide.hero-light {{ background-color: var(--bg); color: var(--primary); justify-content: center; align-items: center; text-align: center; padding: 48px 72px; overflow: hidden; }}
   .hero-hair {{ position: absolute; left: 48px; right: 48px; height: 1px; background: var(--divider); opacity: 0.35; }}
   .hero-hair.top {{ top: 34px; }} .hero-hair.bot {{ bottom: 34px; }}
   .kicker {{ display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: 0.06em; margin-bottom: 6px; }}
-  .kicker::before {{ content: ""; width: 4px; height: 12px; background: var(--accent); border-radius: 2px; }}
+  .kicker::before {{ content: ""; width: 4px; height: 12px; background: var(--accent-vivid); border-radius: 2px; }}
   .title {{ font-size: 25px; font-weight: 700; color: var(--primary); margin: 0; line-height: 1.25; padding-bottom: 11px; border-bottom: 1px solid var(--divider); }}
   .golden-zone {{ flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 14px; padding: 10px 0 6px; }}
   .kpi-strip {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); border-bottom: 1px solid var(--divider); padding: 10px 0 16px; }}
   .kpi-cell {{ text-align: center; padding: 6px 14px; position: relative; }}
   .kpi-cell + .kpi-cell {{ border-left: 1px solid var(--divider); }}
-  .kpi-dash {{ width: 38px; height: 3px; background: var(--accent); margin: 0 auto 10px; }}
+  .kpi-dash {{ width: 38px; height: 3px; background: var(--accent-vivid); margin: 0 auto 10px; }}
   .kpi-val {{ font-size: 28px; font-weight: 800; color: var(--accent); margin: 6px 0; line-height: 1.15; }}
   .grid {{ display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }}
   .quad-grid {{ display: grid; gap: 14px; grid-template-columns: repeat(2, 1fr); }}
   .card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px 18px; position: relative; overflow: hidden; }}
-  .card-top {{ position: absolute; top: 0; left: 0; right: 0; height: 3.5px; background: var(--accent); }}
-  .card-left {{ position: absolute; top: 8px; bottom: 8px; left: 0; width: 3.5px; background: var(--accent); border-radius: 2px; }}
+  .card-top {{ position: absolute; top: 0; left: 0; right: 0; height: 3.5px; background: var(--accent-vivid); }}
+  .card-left {{ position: absolute; top: 8px; bottom: 8px; left: 0; width: 3.5px; background: var(--accent-vivid); border-radius: 2px; }}
   .pill {{ display: inline-block; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; margin: 6px 0 8px; }}
   .summary-panel {{ background: var(--tint); border-radius: 8px; border-left: 4px solid var(--primary); padding: 14px 20px; line-height: 1.6; }}
   .split {{ display: grid; grid-template-columns: 0.36fr 0.64fr; gap: 18px; align-items: stretch; }}
@@ -2185,18 +2426,22 @@ def build_html_preview_bytes(deck: Dict[str, Any]) -> bytes:
   .split-row {{ background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 11px 15px; display: flex; gap: 12px; align-items: flex-start; }}
   .num-badge {{ background: var(--accent-soft); color: var(--accent); font-weight: 800; font-size: 12px; padding: 5px 8px; border-radius: 8px; flex-shrink: 0; }}
   .steps {{ display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }}
-  .step-node {{ width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 800; font-size: 12px; display: flex; align-items: center; justify-content: center; margin: 8px auto; }}
+  .step-node {{ width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-weight: 800; font-size: 12px; display: flex; align-items: center; justify-content: center; margin: 8px auto; }}
   .ledger-row {{ display: grid; grid-template-columns: 0.30fr 0.70fr; gap: 18px; align-items: center; padding: 12px 6px; border-top: 1px solid var(--divider); }}
   .ledger-row:last-child {{ border-bottom: 1px solid var(--divider); }}
   .takeaway {{ background: var(--accent-soft); border-left: 4px solid var(--accent); border-radius: 8px; padding: 9px 14px; font-size: 13px; }}
   table {{ width: 100%; border-collapse: collapse; background: var(--surface); border-top: 2px solid var(--primary); border-bottom: 2px solid var(--primary); }}
   th, td {{ border-bottom: 1px solid var(--divider); border-left: none; border-right: none; padding: 10px 12px; text-align: left; font-size: 13px; }}
-  th {{ background: var(--primary); color: #fff; }}
+  th {{ background: var(--primary); color: var(--on-primary); }}
   ul {{ margin: 6px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.58; }}
   li {{ margin-bottom: 4px; }}
-  .footer {{ padding-top: 8px; font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; }}
+  .footer {{ padding-top: 8px; font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 12px; }}
+  .skin-barcode {{ display: inline-flex; gap: 2px; align-items: center; height: 10px; }}
+  .skin-barcode span {{ display: inline-block; width: 3px; height: 10px; border-radius: 1px; }}
   .presenter {{ display: none; position: fixed; inset: 44px 0 0 0; background: #0f172a; color: #f8fafc; padding: 20px; grid-template-columns: 1.2fr 1fr; gap: 20px; z-index: 20; }}
   .presenter.open {{ display: grid; }}
+  .presenter .kicker {{ color: #93c5fd; }}
+  .presenter .kicker::before {{ background: #60a5fa; }}
   .overview {{ display: none; position: fixed; inset: 44px 0 0 0; background: rgba(15,23,42,0.96); padding: 24px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; overflow-y: auto; z-index: 30; }}
   .overview.open {{ display: grid; }}
   .thumb {{ background: var(--bg); color: var(--text); border: 2px solid var(--border); border-radius: 8px; padding: 14px; cursor: pointer; }}
@@ -2274,10 +2519,15 @@ function renderSlide() {{
     inner += '<div style="width:96px;height:3px;background:' + (isDark ? 'var(--cover-accent)' : 'var(--accent)') + ';margin:20px auto;"></div>';
     if (s.subtitle) inner += '<p style="font-size:14.5px;color:' + (isDark ? 'var(--cover-muted)' : 'var(--muted)') + ';max-width:78%;line-height:1.5;margin:0;">' + esc(stripF(s.subtitle, cites)) + '</p>';
     inner += '</div>';
-    inner += '<div class="footer" style="width:100%;border-top:1px solid var(--divider);"><span>' + (cites.length ? '事实依据：' + esc(cites.join(' ')) : '') + '</span><span><strong>' + String(idx + 1).padStart(2, '0') + ' / ' + String(DECK.slides.length).padStart(2, '0') + '</strong></span></div>';
+    inner += '<div class="footer" style="width:100%;border-top:1px solid ' + (isDark ? 'var(--cover-panel)' : 'var(--divider)') + ';color:' + (isDark ? 'var(--cover-muted)' : 'var(--muted)') + ';"><span>' + (cites.length ? '事实依据：' + esc(cites.join(' ')) : '') + '</span><span><strong>' + String(idx + 1).padStart(2, '0') + ' / ' + String(DECK.slides.length).padStart(2, '0') + '</strong></span></div>';
   }} else {{
     box.className = 'slide';
-    inner += '<div class="kicker">' + esc(stripF(s.kicker || ('SECTION ' + String(idx + 1).padStart(2, '0')), cites)) + '</div><h1 class="title">' + esc(stripF(s.title, cites)) + '</h1>';
+    const skinName = document.documentElement.getAttribute('data-skin') || 'classic';
+    const rawK = stripF(s.kicker || ('SECTION ' + String(idx + 1).padStart(2, '0')), cites);
+    const kTxt = skinName === 'dashi_atlas'
+      ? ('[' + String(idx + 1).padStart(2, '0') + '] ' + rawK + ' _')
+      : (skinName === 'dashi_cobalt' ? (String(idx + 1).padStart(2, '0') + '  ──  ' + rawK) : rawK);
+    inner += '<div class="kicker">' + esc(kTxt) + '</div><h1 class="title">' + esc(stripF(s.title, cites)) + '</h1>';
     inner += '<div class="golden-zone">';
     if (s.kpis && s.kpis.length) {{
       inner += '<div class="kpi-strip">' + s.kpis.map(k => '<div class="kpi-cell"><div class="kpi-dash"></div><div style="font-size:12px;font-weight:700;color:var(--muted)">' + esc(stripF(k.label, cites)) + '</div><div class="kpi-val">' + esc(stripF(k.value, cites)) + '</div><div style="font-size:11px;color:var(--muted)">' + esc(stripF(k.note, cites)) + '</div></div>').join('') + '</div>';
@@ -2294,14 +2544,23 @@ function renderSlide() {{
       inner += '<div>' + s.items.map((it, ii) => '<div class="ledger-row"><div><strong style="font-size:14.5px;color:var(--primary)"><span style="color:var(--accent);margin-right:8px;">' + String(ii+1).padStart(2,'0') + '</span>' + esc(stripF(it.label || it.title, cites)) + '</strong>' + (it.metric ? '<div style="font-size:12px;font-weight:700;color:var(--accent);margin-top:4px;">' + esc(stripF(it.metric, cites)) + '</div>' : '') + '</div><div style="font-size:13.5px;line-height:1.5;">' + leadHtml(it.detail || '', cites) + '</div></div>').join('') + '</div>';
     }}
     if (L === 'timeline_steps' && s.steps) {{
-      inner += '<div class="steps">' + s.steps.map((st, si) => '<div style="display:flex;flex-direction:column;"><div style="text-align:center;font-size:11px;font-weight:700;color:var(--accent);background:var(--tint);padding:4px 8px;border-radius:999px;">' + esc(stripF(st.phase || ('阶段 ' + (si+1)), cites)) + '</div><div class="step-node">' + String(si+1).padStart(2,'0') + '</div><div class="card" style="flex:1"><div class="card-top"></div><div style="font-weight:700;font-size:15px;color:var(--primary);margin-bottom:6px;">' + esc(stripF(st.heading, cites)) + '</div>' + (st.status ? '<div style="font-size:11px;color:var(--accent);font-weight:700;margin-bottom:6px;">状态：' + esc(stripF(st.status, cites)) + '</div>' : '') + '<ul>' + ((st.points || (st.detail ? [st.detail] : [])).map(p => '<li>' + leadHtml(p, cites) + '</li>').join('')) + '</ul></div></div>').join('') + '</div>';
+      const sCols = [
+        ['var(--primary)', 'var(--on-primary)'],
+        ['var(--accent)', 'var(--on-accent)'],
+        ['var(--accent2)', 'var(--on-accent2)'],
+        ['var(--primary)', 'var(--on-primary)']
+      ];
+      inner += '<div class="steps">' + s.steps.map((st, si) => {{
+        const pair = sCols[si % sCols.length];
+        return '<div style="display:flex;flex-direction:column;"><div style="text-align:center;font-size:11px;font-weight:700;color:var(--accent);background:var(--tint);padding:4px 8px;border-radius:999px;">' + esc(stripF(st.phase || ('阶段 ' + (si+1)), cites)) + '</div><div class="step-node" style="background:' + pair[0] + ';color:' + pair[1] + ';">' + String(si+1).padStart(2,'0') + '</div><div class="card" style="flex:1"><div class="card-top" style="background:' + pair[0] + ';"></div><div style="font-weight:700;font-size:15px;color:var(--primary);margin-bottom:6px;">' + esc(stripF(st.heading, cites)) + '</div>' + (st.status ? '<div style="font-size:11px;color:var(--accent);font-weight:700;margin-bottom:6px;">状态：' + esc(stripF(st.status, cites)) + '</div>' : '') + '<ul>' + ((st.points || (st.detail ? [st.detail] : [])).map(p => '<li>' + leadHtml(p, cites) + '</li>').join('')) + '</ul></div></div>';
+      }}).join('') + '</div>';
     }}
     if (L === 'quadrant_grid' && s.quadrants) {{
       inner += '<div class="quad-grid">' + s.quadrants.map((q, qi) => '<div class="card" style="padding-left:20px;"><div class="card-left"></div><div style="display:flex;justify-content:space-between;align-items:center;"><span style="font-size:11px;font-weight:700;color:var(--accent)">' + esc(stripF(q.tag || ('板块 0' + (qi+1)), cites)) + '</span><span style="font-size:13px;font-weight:800;color:var(--accent)">' + esc(stripF(q.metric || '', cites)) + '</span></div><div style="font-weight:700;font-size:15px;color:var(--primary);margin:4px 0 6px;">' + esc(stripF(q.heading, cites)) + '</div><ul>' + ((q.points || (q.detail ? [q.detail] : [])).map(p => '<li>' + leadHtml(p, cites) + '</li>').join('')) + '</ul></div>').join('') + '</div>';
     }}
     if (s.chart && s.chart.categories) {{
       const maxV = Math.max(...s.chart.values.map(v => Math.abs(v)), 1);
-      inner += '<div class="split" style="grid-template-columns:0.6fr 0.4fr;"><div class="card"><div class="card-top"></div><div style="font-weight:700;margin-bottom:10px;color:var(--primary)">' + esc(stripF(s.chart.title, cites)) + '</div>' + s.chart.categories.map((c, i) => '<div style="display:flex;align-items:center;gap:10px;margin:8px 0;"><div style="width:110px;font-size:12px;">' + esc(stripF(c, cites)) + '</div><div style="flex:1;background:var(--tint);border-radius:4px;"><div style="width:' + Math.max(6, Math.abs(s.chart.values[i]) / maxV * 100) + '%;background:var(--accent);color:#fff;padding:5px 8px;border-radius:4px;font-size:12px;font-weight:700;">' + s.chart.values[i] + ' ' + esc(s.chart.unit || '') + '</div></div></div>').join('') + '</div>';
+      inner += '<div class="split" style="grid-template-columns:0.6fr 0.4fr;"><div class="card"><div class="card-top"></div><div style="font-weight:700;margin-bottom:10px;color:var(--primary)">' + esc(stripF(s.chart.title, cites)) + '</div>' + s.chart.categories.map((c, i) => '<div style="display:flex;align-items:center;gap:10px;margin:8px 0;"><div style="width:110px;font-size:12px;">' + esc(stripF(c, cites)) + '</div><div style="flex:1;background:var(--tint);border-radius:4px;"><div style="width:' + Math.max(6, Math.abs(s.chart.values[i]) / maxV * 100) + '%;background:var(--accent);color:var(--on-accent);padding:5px 8px;border-radius:4px;font-size:12px;font-weight:700;">' + s.chart.values[i] + ' ' + esc(s.chart.unit || '') + '</div></div></div>').join('') + '</div>';
       inner += '<div class="summary-panel" style="border-left:none;border-top:4px solid var(--accent);display:flex;flex-direction:column;justify-content:center;">' + (s.highlight_stat ? '<div class="kpi-val">' + esc(stripF(s.highlight_stat, cites)) + '</div><div style="font-size:11px;color:var(--muted);margin-bottom:10px;">' + esc(stripF(s.highlight_label || '', cites)) + '</div>' : '') + '<div style="font-weight:700;color:var(--primary);margin-bottom:6px;">关键口径与结论</div><ul>' + (s.bullets || []).map(b => '<li>' + leadHtml(b, cites) + '</li>').join('') + '</ul></div></div>';
     }} else if (s.bullets && s.bullets.length) {{
       inner += '<div class="summary-panel"><div style="font-weight:700;font-size:13.5px;color:var(--primary);margin-bottom:6px;">本阶段核心进展与判断</div><ul>' + s.bullets.map(b => '<li>' + leadHtml(b, cites) + '</li>').join('') + '</ul></div>';
@@ -2314,7 +2573,10 @@ function renderSlide() {{
     }}
     inner += '</div>';
     if (s.takeaway) inner += '<div class="takeaway"><strong style="color:var(--accent)">核心结论：</strong>' + esc(stripF(s.takeaway, cites)) + '</div>';
-    inner += '<div class="footer"><span>' + (cites.length ? '事实依据：' + esc(cites.join(' ')) : '') + '</span><span><strong>' + String(idx + 1).padStart(2, '0') + ' / ' + String(DECK.slides.length).padStart(2, '0') + '</strong></span></div>';
+    const bc = document.documentElement.getAttribute('data-skin') === 'dashi_research'
+      ? '<span class="skin-barcode"><span style="background:#86D62B;width:5px"></span><span style="background:#34B24A"></span><span style="background:#D6D9CE"></span><span style="background:#EFA63A"></span><span style="background:#E8443B"></span><span style="background:#0E110B;width:5px"></span></span>'
+      : '';
+    inner += '<div class="footer"><span>' + (cites.length ? '事实依据：' + esc(cites.join(' ')) : '') + '</span><span style="display:inline-flex;align-items:center;gap:12px;">' + bc + '<strong>' + String(idx + 1).padStart(2, '0') + ' / ' + String(DECK.slides.length).padStart(2, '0') + '</strong></span></div>';
   }}
   box.innerHTML = inner;
   document.getElementById('notesBox').textContent = s.notes || '（本页暂无口播备注）';

@@ -25,4 +25,10 @@ bash packaging/build_portable_bundle.sh --platform macos-x86_64 ./dist/王老思
 bash packaging/build_portable_bundle.sh --platform windows-x64 ./dist/王老思年终述职大师_Windows64位离线版
 ```
 
-每个打包文件夹内的 `skills/` 目录**逐字节完全一致**，仅 `offline_runtime/` 内放各自平台的那一份离线 Python 压缩包（约 20–30 MB）。对方拿到文件夹后直接运行 `install.sh`（Mac/Linux）或 `install.cmd`（Windows）即可离线完成安装与环境就绪。
+每个打包文件夹内的 `skills/` 目录（包含 `wanglaosi-yearend-master`、`organizer`、`writer`、`ppt` 四个完整一致的目录）以及 `侧栏导入/` 内的 4 个单 Skill `.zip` **逐字节完全一致**，仅 `offline_runtime/` 内放各自平台的那一份离线 Python 压缩包。
+
+## 通用安装与小白入口（不再硬编码猜品牌目录）
+
+- **`install.sh` / `install.cmd`（给 AI Agent 或命令调用）**：不猜 `.claude`/`.codex`/`.workbuddy` 等目录，必须显式传 `--target "<当前Agent真实skills目录>"` 或 `--runtime-only`（只准备离线运行时，供侧栏导入或就地运行）。
+- **`点我准备离线环境.command` / `Start_Offline_Setup.cmd`（给人类小白直接双击）**：自动在本地备好离线 Python 后，输出可复制给任意 Agent 的提示语与 `侧栏导入/` 说明。
+- **`侧栏导入/*.zip`**：每个压缩包顶层直接是 `SKILL.md` 与 `LICENSE`，专门适配 WorkBuddy、豆包工作等只支持单 Skill 压缩包的 GUI 导入框。

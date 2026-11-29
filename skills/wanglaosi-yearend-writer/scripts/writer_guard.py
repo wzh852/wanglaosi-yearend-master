@@ -1481,7 +1481,7 @@ def cmd_deliver(args: argparse.Namespace) -> int:
             if os.path.normcase(str(Path(delivered_p).resolve())) in protected_norm:
                 raise wg.WorkspaceError("OVERWRITE_FORBIDDEN", f"Delivery collided with protected input file: {delivered_p}")
 
-        return 0, {"pub": pub, "checked": checked}
+        return 0, {"pub": pub, "checked": checked, "doc_kind": doc_kind}
 
     rc, res_data = _acquire_canonical_locks_and_run(out_dir, lambda: _read_upstream_dirs_for_releases(out_dir), _run)
     if rc != 0:
@@ -1491,6 +1491,7 @@ def cmd_deliver(args: argparse.Namespace) -> int:
     checked = res_data["checked"]
     print(json.dumps({
         "actual_output_dir": str(out_dir),
+        "doc_kind": res_data["doc_kind"],
         "release_id": pub["release_id"],
         "release_dir": pub["release_dir"],
         "version": pub["version"],

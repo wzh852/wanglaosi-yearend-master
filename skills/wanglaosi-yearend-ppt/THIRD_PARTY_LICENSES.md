@@ -1,23 +1,25 @@
-# 第三方开源组件与许可证声明（Third-Party Notices）
+# 许可证与上游致谢声明（License & Third-Party Notices）
 
-`wanglaosi-yearend-master` 仓库主体代码采用 **MIT License** 开源（全文见同级 `LICENSE`）。为实现分享给他人即可离线读取文本 PDF 与老式 `.xls` 而不要求手工 `pip install`，我们在 `skills/wanglaosi-yearend-organizer/scripts/vendor/` 中内置了纯 Python、无 C 扩展的第三方库：
+**本 Skill 目录（`skills/wanglaosi-yearend-ppt/`）采用 GNU Affero General Public License v3.0 (AGPL-3.0) 开源**（全文见同级 [LICENSE](LICENSE)）。
+
+## 上游模板 / 视觉主题引用声明
+
+本 Skill 默认内置的三套视觉主题引用并改编自开源项目 **Dashi PPT Skill（大师的 AI 小灶）**：
+- **上游版权声明**：`Copyright (c) 2026 chuspeeism`
+- **上游协议与仓库**：GNU Affero General Public License v3.0 (AGPL-3.0) · https://github.com/chuspeeism/dashi-ppt-skill
+- **引用来源版本**：`main` 分支提交 `d2b75389ca056a3a8fb5b997b79a098acce0c189`（提交日期：2026-11-06）；本 Skill 改编日期：2026-11-29。
+
+| 本 Skill 主题 ID | 风格名称 | 上游来源主题 | 主要修改说明（2026-11-29） |
+| --- | --- | --- | --- |
+| `dashi_research_light`（默认） | 冷白调研风 | `chuspeeism/dashi-ppt-skill` · `theme07` | 提取浅米纸底、炭黑主文字、草绿高亮与底部彩色微条码语言，重写为原生 ECMA-376 `.pptx` + HTML 黄金区居中渲染 |
+| `dashi_atlas_dark` | 深色图谱风 | `chuspeeism/dashi-ppt-skill` · `theme06` | 提取黑底、`#C8F135` 荧光酸绿、建筑细线外框与方括号索引风格，重写为原生 `.pptx` + HTML 渲染 |
+| `dashi_cobalt_magazine` | 深蓝杂志风 | `chuspeeism/dashi-ppt-skill` · `theme09` | 提取深海钴蓝底、`#46E3C6` 荧光薄荷、`#4A86FF` 电光蓝与杂志刊号视觉语言，重写为原生 `.pptx` + HTML 渲染 |
+
+> 本 Skill 的其余基础构图骨架与 3 套经典备用调色板（`workplace_clean`、`gov_formal`、`executive_dark`）由本项目编写；全目录按 GNU AGPL-3.0 对外分发与授权。
 
 ---
 
-## 内置第三方库清单
+## 说明与平台边界
 
-| 组件名 | 版本 | 运行要求 | 许可证 | 用途 | 原始来源与许可文件 |
-| --- | --- | --- | --- | --- | --- |
-| `pypdf` | 7.2.0 | Python >= 3.10 | BSD-3-Clause | 离线纯 Python 读取与逐页定位文本 PDF | `skills/wanglaosi-yearend-organizer/scripts/vendor/licenses/pypdf_LICENSE` · `skills/wanglaosi-yearend-organizer/scripts/vendor/licenses/pypdf_METADATA` |
-| `xlrd` | 2.0.2 | Python >= 2.7 / 3.9+ | BSD-3-Clause + Historical 4-Clause BSD (David Giffin) | 离线纯 Python 读取老式 `.xls`（Excel 97–2003）结构化工作表与单元格 | `skills/wanglaosi-yearend-organizer/scripts/vendor/licenses/xlrd_LICENSE` · `skills/wanglaosi-yearend-organizer/scripts/vendor/licenses/xlrd_METADATA` |
-
-> This product includes software developed by David Giffin `<david@giffin.org>`.
-
----
-
-## 平台与合规边界
-
-- **macOS 原生兜底**：当系统为 Python 3.9（例如 macOS 默认系统 Python）或需要系统级兜底时，PDF 与 `.doc/.rtf` 可调用 macOS 原生 `/usr/bin/osascript` (`PDFKit`) 与 `/usr/bin/textutil`（系统自带，不打包入仓库）。
-- **核心守门环境**：工作区目录锁（`fcntl.flock`）与 `O_NOFOLLOW` 防穿透守卫以 **macOS / Linux** 为主支持平台。
-- **独立无 Python 运行包**：如目标电脑尚未安装 Python 3.10+，请使用 `packaging/build_portable_bundle.sh` 打包包含独立托管 Python 的解压即用目录包。
-- **参考经验边界**：社区其他开源 PPT Skill 仅借鉴公开工作流与架构设计经验，未引入任何 AGPL-3.0 或非商用限制源码/模板。
+- 仓库同级的 `wanglaosi-yearend-organizer`（含 `pypdf` 7.2.0 BSD-3-Clause 与 `xlrd` 2.0.2 BSD-3-Clause / Historical 4-Clause BSD）与 `wanglaosi-yearend-writer` 目录保持独立 MIT 授权，互不混包。
+- 本 Skill 完全零外部依赖运行于 Python 3.8+（不强求 Chrome/Node/PowerPoint）；如目标机无 Python，可通过 `packaging/build_portable_bundle.sh` 离线分发打包。

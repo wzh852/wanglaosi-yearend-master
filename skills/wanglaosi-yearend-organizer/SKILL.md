@@ -1,6 +1,6 @@
 ---
 name: wanglaosi-yearend-organizer
-description: 扫描并整理一年积累的杂乱工作文档（周报、月报、方案、汇报PPT、Excel数据表、PDF、Markdown、ZIP等），按工作事项/主题与业务期间聚类建库，拆清团队成果与个人贡献，生成可溯源的《年度工作事实库.md》、UTF-8 BOM《年度工作台账.csv》和《文件归类与忽略清单.md》。当用户提供文件夹求梳理全年工作、做年度复盘底稿或整理述职素材时使用；若用户已备好素材或只需写/润色总结正文，请转用 wanglaosi-yearend-writer。
+description: 文档整理与年度工作事实库建库子技能（通常由总控主入口 wanglaosi-yearend-master 调度，也可在用户明确“仅整理文档/导出台账”时独立触发）。只读扫描杂乱工作文档，按项目主干与业务期间建库并拆清团队与个人归属，产出《年度工作事实库.md》《年度工作台账.csv》与《文件归类与忽略清单.md》。
 license: MIT
 ---
 
@@ -115,5 +115,6 @@ bash "<SKILL_DIR>/scripts/run_py.sh" "<SKILL_DIR>/scripts/fact_store.py" render 
 ```
 
 交付物包含 `年度工作事实库.md`（内置按项目主题归档 + **按业务期间自动汇总的「阶段工作脉络」**）、`年度工作台账.csv`（UTF-8 with BOM）和 `文件归类与忽略清单.md`。
-- 若用户的原始请求就是写年终总结或做汇报 PPT（大多数一条龙请求）：**不要停在这里反问“要不要继续”，直接读取 `wanglaosi-yearend-writer/SKILL.md` 并传 `--reuse-fact-store` 继续撰写与导出，随后串联 `wanglaosi-yearend-ppt` 一气出齐。**
-- 仅当用户明确表示“只帮我整理台账/事实库即可”时，在此收尾并报出路径。
+- **汇报与下游交接边界**：
+  - 若由总控主入口 `wanglaosi-yearend-master` 编排调度：**在本步输出已发布的 `<actual_output_dir>`、版本号与产物路径即收口返回给主控**，由主控决定是否推进 Writer，避免重复执行。
+  - 若用户单独直接触发本 Skill 且明确要求一条龙继续写稿：再按需加载 `wanglaosi-yearend-writer/SKILL.md` 并传 `--reuse-fact-store`；若用户只要台账/事实库，则在此直接报出路径结束。

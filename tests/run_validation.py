@@ -21,9 +21,11 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import zipfile
@@ -32,6 +34,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
+MASTER_DIR = ROOT / "skills" / "wanglaosi-yearend-master"
 ORGANIZER_DIR = ROOT / "skills" / "wanglaosi-yearend-organizer"
 WRITER_DIR = ROOT / "skills" / "wanglaosi-yearend-writer"
 PPT_DIR = ROOT / "skills" / "wanglaosi-yearend-ppt"
@@ -377,8 +380,13 @@ def make_pdf(path: Path, pages: List[Dict[str, object]]) -> None:
 
 
 def part_a_skill_specs() -> None:
-    print("[Part A] Validating Skill specs, relative links, and CWD-independent invocation...")
-    for skill_dir in (ORGANIZER_DIR, WRITER_DIR):
+    print("[Part A] Validating Skill specs, licenses, launchers, relative links, and CWD-independent invocation...")
+    for skill_dir, exp_lic in (
+        (MASTER_DIR, "MIT"),
+        (ORGANIZER_DIR, "MIT"),
+        (WRITER_DIR, "MIT"),
+        (PPT_DIR, "AGPL-3.0"),
+    ):
         skill_md = skill_dir / "SKILL.md"
         content = skill_md.read_text(encoding="utf-8")
         m = re.match(r"^---\n(.*?)\n---\n", content, re.S)
@@ -386,9 +394,28 @@ def part_a_skill_specs() -> None:
         fm = m.group(1)
         sname = re.search(r"^name:\s*(.+)$", fm, re.M).group(1).strip().strip('"').strip("'")  # type: ignore[union-attr]
         assert sname == skill_dir.name and len(sname) <= 64
+        lic_m = re.search(r"^license:\s*(.+)$", fm, re.M)
+        assert lic_m and lic_m.group(1).strip() == exp_lic, f"License mismatch in {skill_md}"
+        lic_txt = (skill_dir / "LICENSE").read_text(encoding="utf-8")
+        if exp_lic == "MIT":
+            assert "MIT License" in lic_txt
+        else:
+            assert "GNU AFFERO GENERAL PUBLIC LICENSE" in lic_txt
         assert (skill_dir / "agents" / "openai.yaml").exists()
         for link in re.findall(r"\]\((references/[^)]+|scripts/[^)]+)\)", content):
             assert (skill_dir / link).exists(), f"Broken link '{link}' in {skill_md}"
+
+    m_txt = (MASTER_DIR / "SKILL.md").read_text(encoding="utf-8")
+    for sub in ("wanglaosi-yearend-organizer", "wanglaosi-yearend-writer", "wanglaosi-yearend-ppt", "侧栏导入/"):
+        assert sub in m_txt
+
+    org_sh_bytes = (ORGANIZER_DIR / "scripts" / "run_py.sh").read_bytes()
+    org_cmd_bytes = (ORGANIZER_DIR / "scripts" / "run_py.cmd").read_bytes()
+    org_cmd_bytes.decode("ascii")
+    assert b"\r\n" in org_cmd_bytes and b"\n" not in org_cmd_bytes.replace(b"\r\n", b"")
+    for sub_dir in (WRITER_DIR, PPT_DIR):
+        assert (sub_dir / "scripts" / "run_py.sh").read_bytes() == org_sh_bytes
+        assert (sub_dir / "scripts" / "run_py.cmd").read_bytes() == org_cmd_bytes
 
     org_txt = (ORGANIZER_DIR / "SKILL.md").read_text(encoding="utf-8")
     assert "<SKILL_DIR>/scripts/" in org_txt
@@ -3128,6 +3155,111 @@ def part_e_v2_capabilities_and_ppt() -> None:
         assert len(ppt_chk["newly_revoked_ppt_releases"]) == 2 and len(ppt_chk["active_ppt_releases"]) == 0
         assert hashlib.sha256(pptx_file.read_bytes()).hexdigest() == pre_pptx_sha
 
+        # Built-in 3 flagship Dashi-adapted themes (valid OOXML + HTML preview + AGPL-3.0 LICENSE in ppt skill)
+        ppt_lic_txt = (PPT_DIR / "LICENSE").read_text(encoding="utf-8")
+        assert "GNU AFFERO GENERAL PUBLIC LICENSE" in ppt_lic_txt
+        ppt_tp_txt = (PPT_DIR / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8")
+        assert "Copyright (c) 2026 chuspeeism" in ppt_tp_txt
+        assert "d2b75389ca056a3a8fb5b997b79a098acce0c189" in ppt_tp_txt
+
+        import ppt_builder as _pb_mod
+        # WCAG AA >= 4.5:1 across all 6 themes (badges + rendered surface/warning/footer text pairs)
+        for tid, pal in _pb_mod.THEMES.items():
+            dark_ink = pal["cover_bg"] if _pb_mod._wcag_luminance(pal["cover_bg"]) < 0.05 else "0F172A"
+            for bk in ("primary", "accent", "accent2", "warn_accent"):
+                fg = _pb_mod._contrast_on(pal[bk], dark_ink, "FFFFFF")
+                cr = _pb_mod._wcag_contrast_ratio(pal[bk], fg)
+                assert cr >= 4.5, f"{tid}.{bk} contrast ratio {cr:.2f} < 4.5"
+                assert _pb_mod._wcag_contrast_ratio(_pb_mod._readable_fg(pal[bk], pal["surface"], pal), pal["surface"]) >= 4.5
+                assert _pb_mod._wcag_contrast_ratio(_pb_mod._readable_fg(pal[bk], pal["surface_tint"], pal), pal["surface_tint"]) >= 4.5
+            assert _pb_mod._wcag_contrast_ratio(pal["warn_accent"], pal["warn_soft"]) >= 4.5, f"{tid} warn_accent/warn_soft < 4.5"
+            assert _pb_mod._wcag_contrast_ratio(_pb_mod._readable_fg(pal["warn_accent"], pal["warn_soft"], pal), pal["warn_soft"]) >= 4.5
+            assert _pb_mod._wcag_contrast_ratio(pal["cover_muted"], pal["cover_bg"]) >= 4.5, f"{tid} cover_muted/cover_bg < 4.5"
+            for tk in ("primary", "accent", "text", "muted"):
+                for bgk in ("bg", "surface", "accent_soft"):
+                    cr = _pb_mod._wcag_contrast_ratio(pal[tk], pal[bgk])
+                    assert cr >= 4.5, f"{tid} {tk}/{bgk} contrast ratio {cr:.2f} < 4.5"
+
+        # Cobalt magazine narrowed title box validation + renderer geometry lock (670,000 EMU ceiling)
+        c37_deck = {
+            "theme": "dashi_cobalt_magazine",
+            "meta": {"title": "测试钴蓝长标题溢出门禁", "doc_kind": "draft"},
+            "slides": [{"layout": "overview_kpi", "title": "一" * 37, "kpis": [{"label": "指标", "value": "10", "note": "稳健"}], "bullets": ["进展：完成验收"]}],
+        }
+        v_c37 = _pb_mod.validate_deck(c37_deck)
+        assert v_c37["ok"] is False, "37 CJK chars on dashi_cobalt narrow box must fail QA gate"
+        cb_w, cb_pt, cb_h = _pb_mod._content_title_layout("一" * 37, _pb_mod.THEMES["dashi_cobalt_magazine"])
+        assert _pb_mod._est_paras_height_emu([{"text": "一" * 37, "size_pt": cb_pt, "line_spacing": 1.18, "space_after_pt": 0}], cb_w) <= cb_h
+
+        for th_id, skin_name in (
+            ("dashi_research_light", "dashi_research"),
+            ("dashi_atlas_dark", "dashi_atlas"),
+            ("dashi_cobalt_magazine", "dashi_cobalt"),
+        ):
+            th_deck = {
+                "theme": th_id,
+                "meta": {"title": f"主题验证 {th_id}", "doc_kind": "final"},
+                "slides": [
+                    {"layout": "cover", "title": "2026 年度个人工作述职汇报", "subtitle": "业务成果 · 工程效能 · 下年规划", "citations": ["F-001"]},
+                    {"layout": "overview_kpi", "title": "核心交付规模达成预期", "kpis": [{"label": "上线模块", "value": "18项", "note": "全量稳定"}], "bullets": ["进展：完成主流程重构 [F-001]"], "citations": ["F-001"]},
+                    {"layout": "project_cards", "title": "重点专项拆解", "cards": [{"heading": "支付架构升级", "role_tag": "本人主导", "points": ["延迟：降至 42ms [F-001]"]}, {"heading": "自动化对账", "role_tag": "团队协作", "points": ["覆盖：日均 120 万笔 [F-001]"]}], "citations": ["F-001"]},
+                    {"layout": "timeline_steps", "title": "季度推进路线", "steps": [{"phase": "Q1", "heading": "底座重构", "points": ["完成网关改造 [F-001]"]}, {"phase": "Q2", "heading": "灰度放量", "points": ["全量零故障 [F-001]"]}, {"phase": "Q3", "heading": "全域扩容", "points": ["吞吐翻倍 [F-001]"]}, {"phase": "Q4", "heading": "常态治理", "points": ["零故障收官 [F-001]"]}], "citations": ["F-001"]},
+                    {"layout": "comparison_table", "title": "关键口径前后对比", "table": {"headers": ["指标项", "优化前", "优化后"], "rows": [["P99 延迟", "180ms", "42ms"], ["人工核对", "3h/日", "0"]]}, "citations": ["F-001"]},
+                    {"layout": "data_chart", "title": "季度吞吐提升对比", "chart": {"title": "峰值 QPS", "unit": "万/s", "categories": ["Q1", "Q2", "Q3"], "values": [2.1, 3.8, 5.4], "series_name": "QPS"}, "bullets": ["同比提升：峰值承载力翻倍 [F-001]"], "citations": ["F-001"]},
+                ],
+            }
+            assert _pb_mod.validate_deck(th_deck)["ok"] is True
+            pb_bytes = _pb_mod.build_pptx_bytes(th_deck)
+            with zipfile.ZipFile(io.BytesIO(pb_bytes), "r") as pz:
+                assert pz.testzip() is None
+            ph_html = _pb_mod.build_html_preview_bytes(th_deck).decode("utf-8")
+            assert f'data-skin="{skin_name}"' in ph_html
+            assert ".presenter .kicker {{ color: #93c5fd; }}" in ph_html or ".presenter .kicker { color: #93c5fd; }" in ph_html
+            assert _pb_mod._wcag_contrast_ratio("93C5FD", "1E293B") >= 4.5
+            assert "skinName === 'dashi_atlas'" in ph_html and "'] ' + rawK + ' _'" in ph_html
+            assert "skinName === 'dashi_cobalt'" in ph_html and "'  ──  ' + rawK" in ph_html
+
+        # Writer release pinning (--writer-release) prevents silent jump from v1 to v2
+        pin_ws = tmp_path / "pin_writer_ws"
+        pin_wr = run_py(WRITER_SCRIPT, ["prepare-workspace", "--output", str(pin_ws)])
+        pin_out = json.loads(pin_wr.stdout)["actual_output_dir"]
+        od_p = json.loads(run_py(WRITER_SCRIPT, ["record-outline", "--output", pin_out, "--stdin"], stdin_text="## 提纲\n- 模块上线\n").stdout)["outline_digest"]
+        h_v1 = "# 交接 v1\n- 完成 1 项核心模块上线\n"
+        h_v2 = "# 交接 v2\n- 完成 2 项核心模块上线\n"
+        p_out1 = json.loads(run_py(WRITER_SCRIPT, ["prepare-audit", "--output", pin_out, "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "draft", "outline_digest": od_p, "body_markdown": "# 稿1\n- 完成1项", "checklist_markdown": "待确认", "ppt_handoff_markdown": h_v1,
+        }, ensure_ascii=False)).stdout)
+        deliv1 = json.loads(run_py(WRITER_SCRIPT, ["deliver", "--output", pin_out, "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "draft", "outline_digest": od_p, "bundle_digest": p_out1["bundle_digest"], "export_formats": ["docx"],
+            "body_markdown": "# 稿1\n- 完成1项", "checklist_markdown": "待确认", "ppt_handoff_markdown": h_v1,
+        }, ensure_ascii=False)).stdout)
+        p_out2 = json.loads(run_py(WRITER_SCRIPT, ["prepare-audit", "--output", pin_out, "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "draft", "outline_digest": od_p, "body_markdown": "# 稿2\n- 完成2项", "checklist_markdown": "待确认", "ppt_handoff_markdown": h_v2,
+        }, ensure_ascii=False)).stdout)
+        deliv2 = json.loads(run_py(WRITER_SCRIPT, ["deliver", "--output", pin_out, "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "draft", "outline_digest": od_p, "bundle_digest": p_out2["bundle_digest"], "export_formats": ["docx"],
+            "body_markdown": "# 稿2\n- 完成2项", "checklist_markdown": "待确认", "ppt_handoff_markdown": h_v2,
+        }, ensure_ascii=False)).stdout)
+        v1_handoff = str(Path(deliv1["release_dir"]) / "ppt_handoff.md")
+        r_use_h = run_py(PPT_GUARD_SCRIPT, ["prepare-workspace", "--handoff", v1_handoff], expect_ok=False)
+        assert "USE_WRITER_DIR_INSTEAD" in r_use_h.stderr and "--writer-release" in r_use_h.stderr
+        pin_ppt_ws = tmp_path / "pin_ppt_ws"
+        prep_pin = json.loads(run_py(PPT_GUARD_SCRIPT, [
+            "prepare-workspace", "--writer-dir", pin_out, "--writer-release", v1_handoff, "--output", str(pin_ppt_ws),
+        ]).stdout)
+        assert prep_pin["writer_release_id"] == deliv1["release_id"]
+        assert Path(prep_pin["handoff_path"]).resolve() == Path(v1_handoff).resolve()
+        assert deliv1.get("doc_kind") == "draft" and deliv2.get("doc_kind") == "draft"
+        assert deliv2["release_id"] != deliv1["release_id"]
+        prep_pin_v1 = json.loads(run_py(PPT_GUARD_SCRIPT, [
+            "prepare-workspace", "--writer-dir", pin_out, "--writer-release", "v1", "--output", str(tmp_path / "pin_ppt_ws_v1"),
+        ]).stdout)
+        assert prep_pin_v1["writer_release_id"] == deliv1["release_id"]
+        prep_pin_zh = json.loads(run_py(PPT_GUARD_SCRIPT, [
+            "prepare-workspace", "--writer-dir", pin_out, "--writer-release", "版本_v1", "--output", str(tmp_path / "pin_ppt_ws_zh"),
+        ]).stdout)
+        assert prep_pin_zh["writer_release_id"] == deliv1["release_id"]
+
     print("  PASS: All Part E v2 capabilities & wanglaosi-yearend-ppt tests passed.")
 
 
@@ -4370,6 +4502,593 @@ def part_g_auto_material_roles_and_stage_timeline() -> None:
     print("  PASS: All Part G auto material-role, stage timeline, and hybrid vs pure-project tests passed.")
 
 
+def part_h_packaging_and_universal_installer() -> None:
+    print("[Part H] Validating 1+3 packaging, zero-guess installers, sidebar ZIPs, and runtime isolation...")
+    import platform
+    import tarfile
+
+    build_sh = ROOT / "packaging" / "build_portable_bundle.sh"
+    sys_name = platform.system()
+    mach = platform.machine().lower()
+    if sys_name == "Darwin":
+        plat_flag = "macos-arm64" if mach in ("arm64", "aarch64") else "macos-x86_64"
+    else:
+        plat_flag = "linux-x64"
+
+    with tempfile.TemporaryDirectory(prefix="wl_part_h_") as tmp:
+        tmp_path = Path(tmp)
+        rt_src = tmp_path / "rt_src" / "fake_rt"
+        (rt_src / "bin").mkdir(parents=True)
+        py_wrap = rt_src / "bin" / "python3"
+        shutil.copy2(sys.executable, py_wrap)
+        py_wrap.chmod(0o755)
+        rt_arc = tmp_path / f"fake-{plat_flag}.tar.gz"
+        with tarfile.open(rt_arc, "w:gz") as tf:
+            tf.add(rt_src, arcname="fake_rt")
+
+        bundle_dir = tmp_path / "dist_bundle"
+        r_bld = subprocess.run(
+            ["bash", str(build_sh), "--platform", plat_flag, "--reuse-runtime", str(rt_arc), str(bundle_dir)],
+            capture_output=True, text=True,
+        )
+        assert r_bld.returncode == 0, f"build_portable_bundle.sh failed:\n{r_bld.stdout}\n{r_bld.stderr}"
+
+        # 1. Verify all 4 skills + sidebar ZIPs + pure ASCII+CRLF Windows scripts
+        for s in ("wanglaosi-yearend-master", "wanglaosi-yearend-organizer", "wanglaosi-yearend-writer", "wanglaosi-yearend-ppt"):
+            assert (bundle_dir / "skills" / s / "SKILL.md").is_file()
+            assert (bundle_dir / "skills" / s / "LICENSE").is_file()
+        assert (bundle_dir / "点我准备离线环境.command").is_file()
+        for win_cmd in ("install.cmd", "Start_Offline_Setup.cmd"):
+            cb = (bundle_dir / win_cmd).read_bytes()
+            txt_cmd = cb.decode("ascii")
+            assert b"\r\n" in cb and b"\n" not in cb.replace(b"\r\n", b""), f"{win_cmd} must be pure ASCII+CRLF"
+            assert not re.search(r"^\s*setlocal\b.*EnableDelayedExpansion", txt_cmd, re.I | re.M), f"{win_cmd} must not enable DelayedExpansion"
+            assert re.search(r"^\s*setlocal\b.*\bDisableDelayedExpansion\b", txt_cmd, re.I | re.M), f"{win_cmd} must force DisableDelayedExpansion"
+        inst_cmd_txt = (bundle_dir / "install.cmd").read_text(encoding="ascii")
+        assert "TARGET_DIR=%~1" not in inst_cmd_txt, "install.cmd must reject bare positional directory"
+        assert "call :check_self_target" in inst_cmd_txt and "call :check_ps_reparse" in inst_cmd_txt
+        assert "GetFinalPathNameByHandleW" in inst_cmd_txt
+        assert "-cnotmatch" in inst_cmd_txt
+        assert not re.search(r"![A-Za-z_][A-Za-z0-9_]*!", inst_cmd_txt), "install.cmd must not use !VAR! without DelayedExpansion"
+        run_cmd_txt = (bundle_dir / "skills" / "wanglaosi-yearend-organizer" / "scripts" / "run_py.cmd").read_text(encoding="ascii")
+        assert "timeout=15" in run_cmd_txt
+        assert "GetFileAttributesW" in run_cmd_txt and "0x0400" in run_cmd_txt and "GetFinalPathNameByHandleW" in run_cmd_txt
+        assert "CHOSEN_PY_ARGS" in run_cmd_txt and "'py', '-0'" in run_cmd_txt and "$so.Wait(1500)" in run_cmd_txt and "$se.Result" not in run_cmd_txt
+        assert "%%~aI" in run_cmd_txt and ".rt_unverified" in run_cmd_txt and "ReparsePoint" in run_cmd_txt and "O_EXCL" in run_cmd_txt
+        run_sh_txt = (bundle_dir / "skills" / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh").read_text(encoding="utf-8")
+        assert "O_NOFOLLOW" in run_sh_txt and "O_EXCL" in run_sh_txt and "is_own_unverified" in run_sh_txt
+        assert "od -v" in run_sh_txt and "os.replace(tmp_mp, mp)" in run_sh_txt
+        assert "_has_own_unverified" in run_sh_txt and "restore_marker_state" in run_sh_txt and ".rt_prev_target_home" in run_sh_txt
+        assert 'call :consider_host "py" "-3"' not in run_cmd_txt and "_restore_marker_state" in run_cmd_txt and ".rt_prev_target_home" in run_cmd_txt
+        assert "O_BINARY" in run_cmd_txt and "os.replace(tmp_mp, mp)" in run_cmd_txt
+        ps_cmds = re.findall(r'powershell\s+-NoProfile\s+-Command\s+"[^"]*"', run_cmd_txt, re.I)
+        assert len(ps_cmds) == 5, f"Expected 5 bounded PowerShell calls in run_py.cmd, got {len(ps_cmds)}"
+        for ps_cmd in ps_cmds:
+            assert '\\"' not in ps_cmd and "<" not in ps_cmd and ">" not in ps_cmd, f"Unsafe CMD/PS quoting or redirection in: {ps_cmd[:120]}"
+        assert not re.search(r"^\s*setlocal\b.*EnableDelayedExpansion", run_cmd_txt, re.I | re.M)
+        assert re.search(r"^\s*setlocal\b.*\bDisableDelayedExpansion\b", run_cmd_txt, re.I | re.M)
+        assert not re.search(r"![A-Za-z_][A-Za-z0-9_]*!", run_cmd_txt), "run_py.cmd must not use !VAR! without DelayedExpansion"
+        assert "*windows*.zip" not in run_cmd_txt
+        assert 'if not "%~1"=="--check-env" goto' in run_cmd_txt
+
+        # Verify --reuse-runtime rejects wrong-format, fake, and depth-2 Windows ZIP archives cleanly
+        bad_reuse_dir = tmp_path / "bad_reuse_out"
+        bad_zip_fake = tmp_path / "fake_win.zip"
+        with zipfile.ZipFile(bad_zip_fake, "w") as bzf:
+            bzf.writestr("dummy.txt", b"not_a_tarball")
+        r_bad_fmt = subprocess.run(
+            ["bash", str(ROOT / "packaging" / "build_portable_bundle.sh"), "--platform", plat_flag, "--reuse-runtime", str(bad_zip_fake), str(bad_reuse_dir)],
+            capture_output=True, text=True,
+        )
+        assert r_bad_fmt.returncode != 0
+        nested_win_zip = tmp_path / "nested_win_x64.zip"
+        with zipfile.ZipFile(nested_win_zip, "w") as nzf:
+            # Valid PE x86_64 header placed at depth 2 (outer/inner/python.exe) MUST be rejected!
+            nzf.writestr("outer/inner/python.exe", b"MZ" + b"\x00" * 58 + b"\x40\x00\x00\x00PE\x00\x00\x64\x86" + b"\x00" * 16)
+        r_nested_win = subprocess.run(
+            ["bash", str(ROOT / "packaging" / "build_portable_bundle.sh"), "--platform", "windows-x64", "--reuse-runtime", str(nested_win_zip), str(tmp_path / "bad_win_out")],
+            capture_output=True, text=True,
+        )
+        assert r_nested_win.returncode != 0
+
+        sidebar_expected = {
+            "01_主入口_王老思年终述职大师.zip": ("wanglaosi-yearend-master", "MIT License"),
+            "02_整理建库_wanglaosi-yearend-organizer.zip": ("wanglaosi-yearend-organizer", "MIT License"),
+            "03_写稿导出Word_wanglaosi-yearend-writer.zip": ("wanglaosi-yearend-writer", "MIT License"),
+            "04_制作PPT_wanglaosi-yearend-ppt.zip": ("wanglaosi-yearend-ppt", "GNU AFFERO GENERAL PUBLIC LICENSE"),
+        }
+        for zname, (sname, lic_kw) in sidebar_expected.items():
+            zp = bundle_dir / "侧栏导入" / zname
+            assert zp.is_file(), f"Missing sidebar zip: {zp}"
+            with zipfile.ZipFile(zp, "r") as zf:
+                assert zf.testzip() is None
+                names = set(zf.namelist())
+                assert "SKILL.md" in names and "LICENSE" in names
+                assert lic_kw in zf.read("LICENSE").decode("utf-8")
+                assert sname in zf.read("SKILL.md").decode("utf-8")
+                if sname != "wanglaosi-yearend-organizer":
+                    assert not any("vendor/xlrd" in n for n in names)
+                if sname != "wanglaosi-yearend-ppt":
+                    assert not any("dashi_research_light" in zf.read(n).decode("utf-8", errors="ignore") for n in names if n.endswith(".py"))
+
+        # 2. Multi-brand fake HOME: no-arg / unknown-arg / missing-arg MUST NOT touch ANY directory!
+        fake_home = tmp_path / "fake_home"
+        brands = [".claude", ".codex", ".agents", ".gemini/config", ".workbuddy"]
+        for b in brands:
+            (fake_home / b).mkdir(parents=True)
+        env_h = os.environ.copy()
+        env_h["HOME"] = str(fake_home)
+        env_h["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        for bad_args in ([], ["--bad-flag"], ["--target"]):
+            rb = subprocess.run(["bash", str(bundle_dir / "install.sh"), *bad_args], capture_output=True, text=True, env=env_h)
+            assert rb.returncode != 0
+            for b in brands:
+                assert not (fake_home / b / "skills").exists(), f"install.sh polluted {b} on args={bad_args}"
+
+        # 3. Target pointing to bundle's own skills/ MUST NOT delete itself!
+        r_self = subprocess.run(
+            ["bash", str(bundle_dir / "install.sh"), "--target", str(bundle_dir / "skills")],
+            capture_output=True, text=True, env=env_h,
+        )
+        assert r_self.returncode == 0
+        assert (bundle_dir / "skills" / "wanglaosi-yearend-master" / "SKILL.md").is_file()
+
+        # 4. Foreign unrelated directories (no SKILL.md, prefix mismatch, or body-only match) MUST NOT be overwritten!
+        custom_skills = tmp_path / "custom_agent_skills"
+        foreign = custom_skills / "wanglaosi-yearend-master"
+        foreign.mkdir(parents=True)
+        (foreign / "important_user_file.txt").write_text("KEEP_ME", encoding="utf-8")
+        r_fgn = subprocess.run(
+            ["bash", str(bundle_dir / "install.sh"), "--target", str(custom_skills)],
+            capture_output=True, text=True, env=env_h,
+        )
+        assert r_fgn.returncode != 0
+        assert (foreign / "important_user_file.txt").read_text(encoding="utf-8") == "KEEP_ME"
+
+        prefix_dir = tmp_path / "prefix_agent_skills"
+        p_ppt = prefix_dir / "wanglaosi-yearend-ppt"
+        p_ppt.mkdir(parents=True)
+        (p_ppt / "LICENSE").write_text("Custom", encoding="utf-8")
+        (p_ppt / "SKILL.md").write_text("---\nname: wanglaosi-yearend-ppt-custom\nlicense: MIT\n---\nbody\n", encoding="utf-8")
+        (p_ppt / "keep.txt").write_text("NO_OVERWRITE", encoding="utf-8")
+        r_pfx = subprocess.run(["bash", str(bundle_dir / "install.sh"), "--target", str(prefix_dir)], capture_output=True, text=True, env=env_h)
+        assert r_pfx.returncode != 0 and (p_ppt / "keep.txt").read_text(encoding="utf-8") == "NO_OVERWRITE"
+
+        body_dir = tmp_path / "body_agent_skills"
+        b_m = body_dir / "wanglaosi-yearend-master"
+        b_m.mkdir(parents=True)
+        (b_m / "LICENSE").write_text("Other", encoding="utf-8")
+        (b_m / "SKILL.md").write_text("---\nname: unrelated\n---\nname: wanglaosi-yearend-master\n", encoding="utf-8")
+        (b_m / "keep.txt").write_text("NO_OVERWRITE_BODY", encoding="utf-8")
+        r_bdy = subprocess.run(["bash", str(bundle_dir / "install.sh"), "--target", str(body_dir)], capture_output=True, text=True, env=env_h)
+        assert r_bdy.returncode != 0 and (b_m / "keep.txt").read_text(encoding="utf-8") == "NO_OVERWRITE_BODY"
+
+        # Unclosed frontmatter or name-only spoof with Proprietary license MUST also be refused!
+        spoof_dir = tmp_path / "spoof_agent_skills"
+        s_unclosed = spoof_dir / "wanglaosi-yearend-master"
+        s_unclosed.mkdir(parents=True)
+        (s_unclosed / "agents").mkdir()
+        (s_unclosed / "agents" / "openai.yaml").write_text("k: v\n", encoding="utf-8")
+        (s_unclosed / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+        (s_unclosed / "SKILL.md").write_text("---\nname: wanglaosi-yearend-master\nlicense: MIT\ndescription: 王老思\nno_closing_fence\n", encoding="utf-8")
+        (s_unclosed / "keep.txt").write_text("KEEP_UNCLOSED", encoding="utf-8")
+        r_uncl = subprocess.run(["bash", str(bundle_dir / "install.sh"), "--target", str(spoof_dir)], capture_output=True, text=True, env=env_h)
+        assert r_uncl.returncode != 0 and (s_unclosed / "keep.txt").read_text(encoding="utf-8") == "KEEP_UNCLOSED"
+
+        s_prop = tmp_path / "prop_agent_skills" / "wanglaosi-yearend-master"
+        s_prop.mkdir(parents=True)
+        (s_prop / "agents").mkdir()
+        (s_prop / "agents" / "openai.yaml").write_text("k: v\n", encoding="utf-8")
+        (s_prop / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+        (s_prop / "SKILL.md").write_text("---\nname: wanglaosi-yearend-master\nlicense: Proprietary\ndescription: unrelated skill\n---\n", encoding="utf-8")
+        (s_prop / "keep.txt").write_text("KEEP_PROP", encoding="utf-8")
+        r_prop = subprocess.run(["bash", str(bundle_dir / "install.sh"), "--target", str(s_prop.parent)], capture_output=True, text=True, env=env_h)
+        assert r_prop.returncode != 0 and (s_prop / "keep.txt").read_text(encoding="utf-8") == "KEEP_PROP"
+
+        # Regex-dot, literal/quoted/spaced/escaped duplicate keys, AND comment-only owner spoofs MUST ALL be refused!
+        for case_tag, lic_lines, desc_line in (
+            ("dot_wild", "license: AGPL-3x0\n", "description: wanglaosi-yearend-master 调度\n"),
+            ("dup_lic", "license: AGPL-3.0\nlicense: Proprietary\n", "description: wanglaosi-yearend-master 调度\n"),
+            ("dup_quoted", "license: AGPL-3.0\n\"license\": Proprietary\n", "description: wanglaosi-yearend-master 调度\n"),
+            ("dup_spaced", "license: AGPL-3.0\nlicense : Proprietary\n", "description: wanglaosi-yearend-master 调度\n"),
+            ("dup_escaped", "license: AGPL-3.0\n\"li\\u0063ense\": Proprietary\n", "description: wanglaosi-yearend-master 调度\n"),
+            ("comment_owner", "license: AGPL-3.0\n", "description: External skill # wanglaosi-yearend-master\n"),
+            ("flow_seq", "license: AGPL-3.0\n", "description: [External, wanglaosi-yearend-master]\n"),
+            ("flow_map", "license: AGPL-3.0\n", "description: {k: wanglaosi-yearend-master}\n"),
+            ("quoted_desc", "license: AGPL-3.0\n", "description: \"wanglaosi-yearend-master\"\n"),
+            ("colon_desc", "license: AGPL-3.0\n", "description: External: wanglaosi-yearend-master\n"),
+            ("dash_desc", "license: AGPL-3.0\n", "description: - External wanglaosi-yearend-master\n"),
+        ):
+            s_ppt = tmp_path / f"spoof_{case_tag}" / "wanglaosi-yearend-ppt"
+            (s_ppt / "scripts").mkdir(parents=True)
+            (s_ppt / "scripts" / "ppt_guard.py").write_text("", encoding="utf-8")
+            (s_ppt / "THIRD_PARTY_LICENSES.md").write_text("notice", encoding="utf-8")
+            (s_ppt / "LICENSE").write_text("GNU AFFERO GENERAL PUBLIC LICENSE\n", encoding="utf-8")
+            (s_ppt / "SKILL.md").write_text(f"---\nname: wanglaosi-yearend-ppt\n{lic_lines}{desc_line}---\n", encoding="utf-8")
+            (s_ppt / "keep.txt").write_text("KEEP_" + case_tag, encoding="utf-8")
+            r_sp = subprocess.run(["bash", str(bundle_dir / "install.sh"), "--target", str(s_ppt.parent)], capture_output=True, text=True, env=env_h)
+            assert r_sp.returncode != 0 and (s_ppt / "keep.txt").read_text(encoding="utf-8") == "KEEP_" + case_tag
+
+        # 5. Clean install + reinstall + --runtime-only check
+        clean_skills = tmp_path / "clean_agent_skills"
+        r_inst = subprocess.run(
+            ["bash", str(bundle_dir / "install.sh"), "--target", str(clean_skills)],
+            capture_output=True, text=True, env=env_h,
+        )
+        assert r_inst.returncode == 0, f"Clean install failed:\n{r_inst.stdout}\n{r_inst.stderr}"
+        for s in ("wanglaosi-yearend-master", "wanglaosi-yearend-organizer", "wanglaosi-yearend-writer", "wanglaosi-yearend-ppt"):
+            assert (clean_skills / s / "SKILL.md").is_file()
+        for b in brands:
+            assert not (fake_home / b / "skills").exists()
+
+        # Reinstall idempotency
+        r_reinst = subprocess.run(
+            ["bash", str(bundle_dir / "install.sh"), "--target", str(clean_skills)],
+            capture_output=True, text=True, env=env_h,
+        )
+        assert r_reinst.returncode == 0
+
+        # --runtime-only skips skill copy
+        rt_only_home = tmp_path / "rt_only_home"
+        rt_only_home.mkdir()
+        env_rt = dict(env_h, HOME=str(rt_only_home))
+        r_rto = subprocess.run(
+            ["bash", str(bundle_dir / "install.sh"), "--runtime-only"],
+            capture_output=True, text=True, env=env_rt,
+        )
+        assert r_rto.returncode == 0
+        assert (rt_only_home / ".yearend-master" / "offline_runtime").is_dir()
+
+        # 6. License-clean --check-env on Writer & PPT MUST NOT expose Organizer's xlrd_supported
+        for sk in ("wanglaosi-yearend-writer", "wanglaosi-yearend-ppt"):
+            chk_env = json.loads(subprocess.run(
+                ["bash", str(clean_skills / sk / "scripts" / "run_py.sh"), "--check-env"],
+                capture_output=True, text=True, check=True, env=env_h,
+            ).stdout)
+            assert chk_env["ok"] is True and "xlrd_supported" not in chk_env and "pypdf_supported" not in chk_env
+
+        # 7. Strict wrong-platform rejection & atomic preservation of existing RUNTIME_HOME on corrupt archive
+        wrong_home = tmp_path / "wrong_home"
+        wrong_home.mkdir()
+        wrong_dir = tmp_path / "wrong_plat_offline"
+        wrong_dir.mkdir()
+        (wrong_dir / "cpython-3.12-windows-x86_64.zip").write_bytes(b"NOT_A_DARWIN_TARBALL")
+        env_wrong = dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(tmp_path / "missing_rt"), YEAREND_OFFLINE_RUNTIME_DIR=str(wrong_dir))
+        r_wrong = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True, env=env_wrong,
+        )
+        assert r_wrong.returncode != 0 and "平台不匹配" in r_wrong.stderr
+
+        # Corrupt matching archive AND failed backup-move must fail WITHOUT deleting existing RUNTIME_HOME!
+        partial_rt = tmp_path / "partial_rt_home"
+        partial_rt.mkdir(parents=True)
+        (partial_rt / "sentinel.txt").write_text("KEEP_OLD_RUNTIME_CONTENTS", encoding="utf-8")
+        corrupt_dir = tmp_path / "corrupt_rt"
+        corrupt_dir.mkdir()
+        (corrupt_dir / f"cpython-3.12-{plat_flag}.tar.gz").write_bytes(b"CORRUPT_DATA")
+        env_corrupt = dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(partial_rt), YEAREND_OFFLINE_RUNTIME_DIR=str(corrupt_dir))
+        r_keep = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True, env=env_corrupt,
+        )
+        assert r_keep.returncode != 0
+        assert (partial_rt / "sentinel.txt").read_text(encoding="utf-8") == "KEEP_OLD_RUNTIME_CONTENTS"
+
+        # Simulate real in-process os.rename swap rollback + unrelated .rt_bak_* preservation + corrupt-binary OSError repair!
+        ro_parent = tmp_path / "ro_rt_parent"
+        ro_parent.mkdir()
+        ro_rt = ro_parent / "runtime"
+        ro_rt.mkdir()
+        (ro_rt / "sentinel_live.txt").write_text("MUST_SURVIVE_FAILED_SWAP", encoding="utf-8")
+        ro_unrel_bak = ro_parent / f".rt_bak_{os.getpid()}"
+        ro_unrel_bak.mkdir()
+        (ro_unrel_bak / "other_rt.txt").write_text("DO_NOT_DELETE_OTHER_BAK", encoding="utf-8")
+
+        ro_fail_off = ro_parent / "offline_runtime_fail_postprobe"
+        ro_fail_off.mkdir()
+        fake_py_tree = tmp_path / "fake_py_tree" / "py312" / "bin"
+        fake_py_tree.mkdir(parents=True)
+        shutil.copy2(sys.executable, fake_py_tree / "python3")
+        (fake_py_tree / "python3").chmod(0o755)
+        fake_ok_arc = ro_parent / f"cpython-3.12-{plat_flag}.tar.gz"
+        with tarfile.open(fake_ok_arc, "w:gz") as tf:
+            tf.add(fake_py_tree.parent, arcname="py312")
+
+        postfail_tree = tmp_path / "postfail_tree" / "py312" / "bin"
+        postfail_tree.mkdir(parents=True)
+        pf_py = postfail_tree / "python3"
+        pf_py.write_text(
+            "#!/usr/bin/env bash\n"
+            "if [ \"${1:-}\" = \"-B\" ] && [ \"${2:-}\" = \"-c\" ] && [[ \"$0\" == *\"/runtime/\"* ]]; then\n"
+            "  exit 1\n"
+            "fi\n"
+            f"exec {shlex.quote(sys.executable)} \"$@\"\n",
+            encoding="utf-8",
+        )
+        pf_py.chmod(0o755)
+        postfail_arc = ro_fail_off / f"cpython-3.12-{plat_flag}.tar.gz"
+        with tarfile.open(postfail_arc, "w:gz") as tf:
+            tf.add(postfail_tree.parent, arcname="py312")
+
+        env_ro = dict(
+            env_h,
+            HOME=str(wrong_home),
+            YEAREND_FORCE_BUNDLED="1",
+            YEAREND_RUNTIME_HOME=str(ro_rt),
+            YEAREND_OFFLINE_RUNTIME_DIR=str(ro_fail_off),
+        )
+        r_ro = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True, env=env_ro,
+        )
+        assert r_ro.returncode != 0, "Expected rollback failure on post-swap probe error"
+        assert (ro_rt / "sentinel_live.txt").read_text(encoding="utf-8") == "MUST_SURVIVE_FAILED_SWAP"
+        assert (ro_unrel_bak / "other_rt.txt").read_text(encoding="utf-8") == "DO_NOT_DELETE_OTHER_BAK"
+
+        # Existing runtime with corrupt binary (Exec format error / OSError) MUST still repair from valid offline archive!
+        corrupt_exe_off = tmp_path / "corrupt_exe_fix_off"
+        corrupt_exe_off.mkdir()
+        shutil.copy2(fake_ok_arc, corrupt_exe_off / fake_ok_arc.name)
+        fix_rt = tmp_path / "corrupt_exe_rt"
+        (fix_rt / "bin").mkdir(parents=True)
+        (fix_rt / "bin" / "python3").write_bytes(b"\x7fBADEXEC_CORRUPT_HEADER")
+        (fix_rt / "bin" / "python3").chmod(0o755)
+        env_fix = dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(fix_rt), YEAREND_OFFLINE_RUNTIME_DIR=str(corrupt_exe_off))
+        r_fix = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True, env=env_fix,
+        )
+        assert r_fix.returncode == 0, f"Repair over corrupt-binary runtime failed: {r_fix.stderr}"
+        assert json.loads(r_fix.stdout)["ok"] is True
+
+        # Regular-file target RUNTIME_HOME MUST fail cleanly AND leave zero `.rt_new_*` directories behind!
+        file_rt_parent = tmp_path / "file_rt_par"
+        file_rt_parent.mkdir()
+        file_rt = file_rt_parent / "runtime"
+        file_rt.write_text("NOT_A_DIRECTORY", encoding="utf-8")
+        env_file_rt = dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(file_rt), YEAREND_OFFLINE_RUNTIME_DIR=str(corrupt_exe_off))
+        r_file_rt = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True, env=env_file_rt,
+        )
+        assert r_file_rt.returncode != 0 and file_rt.is_file() and file_rt.read_text(encoding="utf-8") == "NOT_A_DIRECTORY"
+        assert not list(file_rt_parent.glob(".rt_new_*")), "Regular-file failure must not leak .rt_new_* staging dir"
+
+        # KeyboardInterrupt / SIGINT during post-swap verification MUST still trigger rollback!
+        sigint_par = tmp_path / "sigint_rt_par"
+        sigint_par.mkdir()
+        sigint_rt = sigint_par / "runtime"
+        sigint_rt.mkdir()
+        (sigint_rt / "sentinel_sigint.txt").write_text("SURVIVE_SIGINT", encoding="utf-8")
+        sigint_off = sigint_par / "offline"
+        sigint_off.mkdir()
+        sigint_tree = tmp_path / "sigint_tree" / "py312" / "bin"
+        sigint_tree.mkdir(parents=True)
+        sig_py = sigint_tree / "python3"
+        sig_py.write_text(
+            "#!/usr/bin/env bash\n"
+            "if [ \"${1:-}\" = \"-B\" ] && [ \"${2:-}\" = \"-c\" ] && [[ \"$0\" == *\"/runtime/\"* ]]; then\n"
+            "  kill -INT \"$PPID\" 2>/dev/null || true\n"
+            "  exit 1\n"
+            "fi\n"
+            f"exec {shlex.quote(sys.executable)} \"$@\"\n",
+            encoding="utf-8",
+        )
+        sig_py.chmod(0o755)
+        with tarfile.open(sigint_off / f"cpython-3.12-{plat_flag}.tar.gz", "w:gz") as tf:
+            tf.add(sigint_tree.parent, arcname="py312")
+        r_sig = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True,
+            env=dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(sigint_rt), YEAREND_OFFLINE_RUNTIME_DIR=str(sigint_off)),
+        )
+        assert r_sig.returncode != 0 and (sigint_rt / "sentinel_sigint.txt").read_text(encoding="utf-8") == "SURVIVE_SIGINT"
+
+        # Target-bound kernel-flock self-healing & strict lossless hex .target_home requirement:
+        # 1) Legacy dir `.rt_install.lock` MUST NOT disrupt `.rt_install.flock`; unmarked `.rt_bak_*` MUST NOT heal!
+        # 2) Runtime B sharing same parent AND trailing-space / `\r`-suffixed backups MUST NOT be stolen!
+        heal_parent = tmp_path / "heal_rt_parent"
+        heal_rt_a = heal_parent / "rt-112602934832516"
+        heal_rt_b = heal_parent / "rt-260648124882207"
+        heal_bak_space = heal_parent / ".rt_bak_000space"
+        (heal_bak_space / "bin").mkdir(parents=True)
+        (heal_bak_space / ".target_home").write_text(os.fsencode(f"{heal_rt_a} ").hex(), encoding="ascii")
+        shutil.copy2(sys.executable, heal_bak_space / "bin" / "python3")
+        (heal_bak_space / "bin" / "python3").chmod(0o755)
+        heal_bak_cr = heal_parent / ".rt_bak_000cr"
+        (heal_bak_cr / "bin").mkdir(parents=True)
+        (heal_bak_cr / ".target_home").write_text(os.fsencode(f"{heal_rt_a}\r").hex(), encoding="ascii")
+        shutil.copy2(sys.executable, heal_bak_cr / "bin" / "python3")
+        (heal_bak_cr / "bin" / "python3").chmod(0o755)
+        heal_bak_unmarked = heal_parent / ".rt_bak_000"
+        (heal_bak_unmarked / "bin").mkdir(parents=True)
+        shutil.copy2(sys.executable, heal_bak_unmarked / "bin" / "python3")
+        (heal_bak_unmarked / "bin" / "python3").chmod(0o755)
+        heal_bak_a = heal_parent / ".rt_bak_999"
+        (heal_bak_a / "bin").mkdir(parents=True)
+        (heal_bak_a / ".target_home").write_text(os.fsencode(str(heal_rt_a)).hex(), encoding="ascii")
+        shutil.copy2(sys.executable, heal_bak_a / "bin" / "python3")
+        (heal_bak_a / "bin" / "python3").chmod(0o755)
+        (heal_parent / ".rt_install.lock").mkdir()  # legacy stale lock dir
+
+        env_heal_b = dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(heal_rt_b))
+        r_heal_b = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True, env=env_heal_b,
+        )
+        assert r_heal_b.returncode != 0 and not heal_rt_b.exists() and heal_bak_a.is_dir() and heal_bak_unmarked.is_dir()
+
+        env_heal_a = dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(heal_rt_a))
+        r_heal = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True, env=env_heal_a,
+        )
+        assert r_heal.returncode == 0, f"Failed kernel-flock self-healing: {r_heal.stderr}"
+        assert heal_rt_a.is_dir() and not heal_bak_a.exists() and not (heal_rt_a / ".target_home").exists()
+        assert heal_bak_unmarked.is_dir(), "Unmarked backup MUST NOT be healed"
+        assert heal_bak_space.is_dir(), "Trailing-space runtime backup MUST NOT be stolen"
+        assert heal_bak_cr.is_dir(), "Trailing-CR runtime backup MUST NOT be stolen"
+
+        # SIGKILL `.rt_unverified` recovery (broken unverified RUNTIME_HOME replaced cleanly by valid .rt_bak_* even without offline archive)
+        # AND symlink `.rt_bak_symlink -> external_dir` MUST NEVER be healed or have `.target_home` removed!
+        unv_parent = tmp_path / "unv_rt_parent"
+        unv_rt = unv_parent / "runtime"
+        unv_rt.mkdir(parents=True)
+        (unv_rt / ".rt_unverified").write_text(os.fsencode(str(unv_rt)).hex(), encoding="ascii")
+        unv_ext = tmp_path / "ext_bak_target"
+        (unv_ext / "bin").mkdir(parents=True)
+        (unv_ext / ".target_home").write_text(os.fsencode(str(unv_rt)).hex(), encoding="ascii")
+        shutil.copy2(sys.executable, unv_ext / "bin" / "python3")
+        (unv_ext / "bin" / "python3").chmod(0o755)
+        (unv_parent / ".rt_bak_000_symlink").symlink_to(unv_ext)
+        unv_real_bak = unv_parent / ".rt_bak_999_real"
+        (unv_real_bak / "bin").mkdir(parents=True)
+        (unv_real_bak / ".target_home").write_text(os.fsencode(str(unv_rt)).hex(), encoding="ascii")
+        (unv_real_bak / ".rt_prev_target_home").write_text("RESTORED_PRIOR_TARGET_HOME", encoding="ascii")
+        shutil.copy2(sys.executable, unv_real_bak / "bin" / "python3")
+        (unv_real_bak / "bin" / "python3").chmod(0o755)
+        (unv_real_bak / "recovered_marker.txt").write_text("VERIFIED_OLD_BAK", encoding="utf-8")
+
+        r_unv = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True,
+            env=dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(unv_rt)),
+        )
+        assert r_unv.returncode == 0, f"Unverified SIGKILL recovery failed: {r_unv.stderr}"
+        assert (unv_rt / "recovered_marker.txt").read_text(encoding="utf-8") == "VERIFIED_OLD_BAK"
+        assert not (unv_rt / ".rt_unverified").exists() and not (unv_rt / ".rt_prev_target_home").exists()
+        assert (unv_rt / ".target_home").read_text(encoding="ascii") == "RESTORED_PRIOR_TARGET_HOME"
+        assert (unv_ext / ".target_home").is_file(), "Symlinked backup external target MUST remain completely untouched"
+
+        # Foreign `.rt_unverified` MUST NOT trigger destructive deletion of RUNTIME_HOME!
+        fgn_uv_par = tmp_path / "fgn_uv_par"
+        fgn_uv_rt = fgn_uv_par / "runtime"
+        fgn_uv_rt.mkdir(parents=True)
+        (fgn_uv_rt / "sentinel_foreign.txt").write_text("KEEP_FOREIGN_UNVERIFIED", encoding="utf-8")
+        (fgn_uv_rt / ".rt_unverified").write_text(os.fsencode("/other/foreign/runtime").hex(), encoding="ascii")
+        r_fuv = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True,
+            env=dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(fgn_uv_rt), YEAREND_OFFLINE_RUNTIME_DIR=str(ro_fail_off)),
+        )
+        assert r_fuv.returncode != 0
+        assert (fgn_uv_rt / "sentinel_foreign.txt").read_text(encoding="utf-8") == "KEEP_FOREIGN_UNVERIFIED"
+
+        # Symlinked `.target_home` inside existing RUNTIME_HOME MUST be refused WITHOUT truncating external file!
+        sym_mk_par = tmp_path / "sym_mk_par"
+        sym_mk_rt = sym_mk_par / "runtime"
+        sym_mk_rt.mkdir(parents=True)
+        sym_ext_file = tmp_path / "external_secret.txt"
+        sym_ext_file.write_text("DONT_TRUNCATE_SECRET", encoding="utf-8")
+        (sym_mk_rt / ".target_home").symlink_to(sym_ext_file)
+        sym_ok_off = sym_mk_par / "offline"
+        sym_ok_off.mkdir()
+        shutil.copy2(fake_ok_arc, sym_ok_off / fake_ok_arc.name)
+        r_symmk = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True,
+            env=dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(sym_mk_rt), YEAREND_OFFLINE_RUNTIME_DIR=str(sym_ok_off)),
+        )
+        assert r_symmk.returncode != 0
+        assert sym_ext_file.read_text(encoding="utf-8") == "DONT_TRUNCATE_SECRET"
+
+        # Healthy cached runtime with a FOREIGN `.rt_unverified` MUST still be reused cleanly!
+        # Prior regular `.target_home` content inside RUNTIME_HOME MUST be preserved across failed post-swap rollback!
+        fgn_cache_rt = tmp_path / "fgn_cache_par" / "runtime"
+        (fgn_cache_rt / "bin").mkdir(parents=True)
+        shutil.copy2(sys.executable, fgn_cache_rt / "bin" / "python3")
+        (fgn_cache_rt / "bin" / "python3").chmod(0o755)
+        (fgn_cache_rt / ".rt_unverified").write_text(os.fsencode("/completely/unrelated/path").hex(), encoding="ascii")
+        r_fc = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True,
+            env=dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(fgn_cache_rt)),
+        )
+        assert r_fc.returncode == 0 and json.loads(r_fc.stdout)["source"] == "bundled_cached"
+
+        prev_mk_par = tmp_path / "prev_mk_par"
+        prev_mk_rt = prev_mk_par / "runtime"
+        prev_mk_rt.mkdir(parents=True)
+        (prev_mk_rt / ".target_home").write_text("KEEP_OLD_REGULAR_MARKER", encoding="ascii")
+        r_pmk = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True,
+            env=dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(prev_mk_rt), YEAREND_OFFLINE_RUNTIME_DIR=str(ro_fail_off)),
+        )
+        assert r_pmk.returncode != 0
+        assert (prev_mk_rt / ".target_home").read_text(encoding="ascii") == "KEEP_OLD_REGULAR_MARKER"
+
+        # Repeated-char `od -v` parity AND relative SKILL_DIR/../../runtime spelling MUST STILL catch `.rt_unverified`!
+        rep_rt = tmp_path / ("a" * 40) / "runtime"
+        (rep_rt / "bin").mkdir(parents=True)
+        shutil.copy2(sys.executable, rep_rt / "bin" / "python3")
+        (rep_rt / "bin" / "python3").chmod(0o755)
+        (rep_rt / ".rt_unverified").write_text(os.fsencode(str(rep_rt.resolve())).hex(), encoding="ascii")
+        r_rep = subprocess.run(
+            ["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True,
+            env=dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(rep_rt)),
+        )
+        assert r_rep.returncode != 0, "od -v repeated-char path must still detect own .rt_unverified"
+
+        rel_b = tmp_path / "rel_unv_bundle"
+        rel_sk_sc = rel_b / "skills" / "wanglaosi-yearend-ppt" / "scripts"
+        rel_sk_sc.mkdir(parents=True)
+        shutil.copy2(clean_skills / "wanglaosi-yearend-ppt" / "scripts" / "run_py.sh", rel_sk_sc / "run_py.sh")
+        (rel_sk_sc / "run_py.sh").chmod(0o755)
+        rel_rt = rel_b / "runtime"
+        (rel_rt / "bin").mkdir(parents=True)
+        shutil.copy2(sys.executable, rel_rt / "bin" / "python3")
+        (rel_rt / "bin" / "python3").chmod(0o755)
+        (rel_rt / ".rt_unverified").write_text(os.fsencode(str(rel_rt.resolve())).hex(), encoding="ascii")
+        r_rel = subprocess.run(
+            ["bash", str(rel_sk_sc / "run_py.sh"), "--check-env"],
+            capture_output=True, text=True,
+            env=dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(rel_b / "other_rt")),
+        )
+        assert r_rel.returncode != 0, "Relative SKILL_DIR/../../runtime path must not bypass own .rt_unverified"
+
+        # Real 2-process concurrent offline swap under kernel flock (neither corrupts nor races!)
+        conc_par = tmp_path / "conc_rt_par"
+        conc_off = conc_par / "offline"
+        conc_off.mkdir(parents=True)
+        shutil.copy2(fake_ok_arc, conc_off / fake_ok_arc.name)
+        env_conc = dict(env_h, HOME=str(wrong_home), YEAREND_FORCE_BUNDLED="1", YEAREND_RUNTIME_HOME=str(conc_par / "runtime"), YEAREND_OFFLINE_RUNTIME_DIR=str(conc_off))
+        p1 = subprocess.Popen(["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env_conc)
+        p2 = subprocess.Popen(["bash", str(clean_skills / "wanglaosi-yearend-organizer" / "scripts" / "run_py.sh"), "--check-env"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env_conc)
+        o1, e1 = p1.communicate(timeout=30)
+        o2, e2 = p2.communicate(timeout=30)
+        assert p1.returncode == 0 and p2.returncode == 0, f"Concurrent install failed: {(p1.returncode, e1, p2.returncode, e2)}"
+        assert json.loads(o1)["ok"] is True and json.loads(o2)["ok"] is True
+
+        # Fault-injected install.sh copy+rollback failure MUST preserve last backup in .yearend_inst_bak_*!
+        rb_fail_skills = tmp_path / "rb_fail_skills"
+        subprocess.run(["bash", str(bundle_dir / "install.sh"), "--target", str(rb_fail_skills)], check=True, capture_output=True, env=env_h)
+        (rb_fail_skills / "wanglaosi-yearend-master" / "precious_marker.txt").write_text("DONT_DELETE_LAST_BACKUP", encoding="utf-8")
+        fake_inst_bin = tmp_path / "fake_inst_bin"
+        fake_inst_bin.mkdir()
+        # Fail cp when copying organizer (2nd skill) AND fail mv restore of master back to target!
+        cp_w = fake_inst_bin / "cp"
+        cp_w.write_text("#!/usr/bin/env bash\nif [[ \"$*\" == *\"wanglaosi-yearend-organizer\"* ]] && [[ \"$*\" == *\"${TARGET_FAIL_TAG:-rb_fail_skills}\"* ]]; then exit 1; fi\nexec /bin/cp \"$@\"\n", encoding="utf-8")
+        mv_w = fake_inst_bin / "mv"
+        mv_w.write_text("#!/usr/bin/env bash\nif [[ \"$1\" == *\".yearend_inst_bak_\"* ]]; then exit 1; fi\nexec /bin/mv \"$@\"\n", encoding="utf-8")
+        os.chmod(cp_w, 0o755)
+        os.chmod(mv_w, 0o755)
+        env_rbf = dict(env_h, PATH=f"{fake_inst_bin}:{env_h.get('PATH', '')}")
+        r_rbf = subprocess.run(
+            ["bash", str(bundle_dir / "install.sh"), "--target", str(rb_fail_skills)],
+            capture_output=True, text=True, env=env_rbf,
+        )
+        assert r_rbf.returncode != 0
+        assert "原备份已保留于" in r_rbf.stderr
+        kept_baks = list(rb_fail_skills.glob(".yearend_inst_bak_*"))
+        assert kept_baks and (kept_baks[0] / "wanglaosi-yearend-master" / "precious_marker.txt").read_text(encoding="utf-8") == "DONT_DELETE_LAST_BACKUP"
+
+    print("  PASS: All Part H packaging, zero-guess installer, sidebar ZIP, and runtime safety tests passed.")
+
+
 def main() -> int:
     part_a_skill_specs()
     part_b_contract_and_security()
@@ -4378,6 +5097,7 @@ def main() -> int:
     part_e_v2_capabilities_and_ppt()
     part_f_template_engines()
     part_g_auto_material_roles_and_stage_timeline()
+    part_h_packaging_and_universal_installer()
     print("\nALL DETERMINISTIC VALIDATION CHECKS PASSED.")
     return 0
 

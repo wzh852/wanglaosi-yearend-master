@@ -1,0 +1,4 @@
+interface:
+  display_name: "王老思年终述职大师"
+  short_description: "默认总控入口：一句话路由文档整理、述职写作与PPT制作"
+  default_prompt: "请使用 $wanglaosi-yearend-master 作为唯一主控入口，根据我的材料和目标（整理台账、写年终总结 Word 或制作汇报 PPT）自动协调对应子技能完成交付。"
