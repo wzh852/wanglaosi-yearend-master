@@ -26,6 +26,30 @@ import workspace_guard as wg  # noqa: E402
 PPT_STATE_REL = ".cache/ppt_state.json"
 PPT_TEMPLATE_INSPECT_REL = ".cache/pptx_template_inspect.json"
 FACT_ID_TOKEN_RE = re.compile(r"\b(F-\d{3,})\b")
+
+
+def _parse_ppt_theme_arg(raw_val: Any, *, field_name: str = "theme") -> str:
+    """Validate optional PPT theme selector: omitted or 'auto' -> 'auto', or any theme in builder.THEMES."""
+    allowed = tuple(builder.THEMES.keys())
+    if raw_val is None:
+        raise wg.WorkspaceError(
+            "INVALID_PPT_THEME",
+            f"{field_name} 不能为 null；请省略、传 'auto'，或指定 {allowed} 之一。",
+        )
+    if not isinstance(raw_val, str):
+        raise wg.WorkspaceError(
+            "INVALID_PPT_THEME",
+            f"{field_name} 必须是字符串（'auto' 或 {allowed} 之一）。",
+        )
+    val = raw_val.strip()
+    if val == "auto":
+        return "auto"
+    if val in builder.THEMES:
+        return val
+    raise wg.WorkspaceError(
+        "INVALID_PPT_THEME",
+        f"不支持的 PPT 主题 '{val}'；可选: ('auto',) + {allowed}。",
+    )
 _YEAR_OR_QUARTER_RE = re.compile(
     r"(?:19|20)\d{2}\s*年(?:度)?|(?<![\d.])(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])(?:[-/](?:0?[1-9]|[12]\d|3[01]))?(?![\d])|"
     r"(?<![\d.])(?:19|20)\d{2}\.(?:0?[1-9]|1[0-2])\.(?:0?[1-9]|[12]\d|3[01])(?![\d])|"
@@ -496,6 +520,8 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
         except Exception as exc:
             raise wg.WorkspaceError("PPTX_TEMPLATE_ERROR", f"解析 PPT 模板失败: {exc}")
 
+    req_ppt_theme = _parse_ppt_theme_arg(getattr(args, "theme", "auto"), field_name="--theme")
+
     prep_targets = [
         ".store.lock",
         PPT_STATE_REL,
@@ -587,6 +613,30 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
         elif insp_p.exists():
             raise wg.WorkspaceError("SYMLINK_FORBIDDEN", f"Refusing symlink at '{PPT_TEMPLATE_INSPECT_REL}'.")
 
+        resolved_ppt_theme: Optional[str] = None
+        if pptx_tpl_path is None:
+            if req_ppt_theme == "auto":
+                prev_pst_obj: Dict[str, Any] = {}
+                if old_state_txt is not None:
+                    try:
+                        loaded_pp = json.loads(old_state_txt)
+                        if isinstance(loaded_pp, dict):
+                            prev_pst_obj = loaded_pp
+                    except Exception:
+                        prev_pst_obj = {}
+                prev_preq = str(prev_pst_obj.get("theme_requested") or "").strip()
+                prev_pres = prev_pst_obj.get("theme_resolved")
+                if (
+                    (not prev_preq or prev_preq == "auto")
+                    and isinstance(prev_pres, str)
+                    and prev_pres in builder.THEMES
+                ):
+                    resolved_ppt_theme = prev_pres
+                else:
+                    resolved_ppt_theme = builder.pick_random_flagship_theme()
+            else:
+                resolved_ppt_theme = req_ppt_theme
+
         pstate = {
             "suite": wg.SUITE_NAME,
             "mode": mode,
@@ -603,6 +653,8 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
             "protected_input_files": protected_inputs,
             "pptx_template_path": str(pptx_tpl_path) if pptx_tpl_path else "",
             "pptx_template_sha256": pptx_tpl_spec["template_sha256"] if pptx_tpl_spec else "",
+            "theme_requested": req_ppt_theme,
+            "theme_resolved": resolved_ppt_theme,
             "updated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
@@ -718,6 +770,8 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
         "doc_kind": pstate["doc_kind"],
         "handoff_path": pstate["handoff_path"],
         "pptx_template": pptx_tpl_summary,
+        "theme_requested": pstate["theme_requested"],
+        "theme_resolved": pstate["theme_resolved"],
         "auto_nested_in_parent": bool(res_info.get("auto_nested_in_parent")),
         "next_action": "FILL_TEMPLATE_PLAN_AND_BUILD" if pptx_tpl_summary else "DESIGN_DECK_JSON_AND_BUILD_AND_DELIVER",
     }, ensure_ascii=False, indent=2))
@@ -908,11 +962,60 @@ def cmd_build_and_deliver(args: argparse.Namespace) -> int:
                 "protected_input_files": protected_inputs,
             }
         else:
-            qa = builder.validate_deck(deck)
+            deck_req_theme = _parse_ppt_theme_arg(deck["theme"], field_name="deck.theme") if "theme" in deck else "auto"
+            ws_req_raw = pstate.get("theme_requested")
+            ws_req = str(ws_req_raw).strip() if isinstance(ws_req_raw, str) and ws_req_raw.strip() else ""
+            ws_res = pstate.get("theme_resolved")
+            if ws_req and ws_req != "auto" and deck_req_theme != "auto" and deck_req_theme != ws_req:
+                raise wg.WorkspaceError(
+                    "CONFLICTING_PPT_THEME",
+                    f"载荷 deck.theme='{deck_req_theme}' 与 prepare-workspace 绑定的主题 '{ws_req}' 冲突。",
+                )
+            if deck_req_theme != "auto":
+                resolved_theme = deck_req_theme
+                theme_source = "explicit_payload" if ws_req != deck_req_theme else "workspace_explicit"
+            elif isinstance(ws_res, str) and ws_res in builder.THEMES:
+                resolved_theme = ws_res
+                theme_source = "workspace_auto" if (not ws_req or ws_req == "auto") else "workspace_explicit"
+            elif "theme_requested" not in pstate:
+                chosen = builder.pick_random_flagship_theme()
+                pstate["theme_requested"] = "auto"
+                pstate["theme_resolved"] = chosen
+                reg_upd = wg.load_managed_registry(out_dir)
+                wg.write_managed_file(
+                    out_dir,
+                    PPT_STATE_REL,
+                    json.dumps(pstate, ensure_ascii=False, indent=2),
+                    kind="ppt_state",
+                    reg=reg_upd,
+                    allow_existing_managed=True,
+                )
+                resolved_theme = chosen
+                theme_source = "workspace_auto"
+            else:
+                # Workspace bound a template earlier, now building a deck without template_plan
+                chosen = ws_req if (ws_req in builder.THEMES) else builder.pick_random_flagship_theme()
+                pstate["theme_resolved"] = chosen
+                reg_upd = wg.load_managed_registry(out_dir)
+                wg.write_managed_file(
+                    out_dir,
+                    PPT_STATE_REL,
+                    json.dumps(pstate, ensure_ascii=False, indent=2),
+                    kind="ppt_state",
+                    reg=reg_upd,
+                    allow_existing_managed=True,
+                )
+                resolved_theme = chosen
+                theme_source = "workspace_auto" if (not ws_req or ws_req == "auto") else "workspace_explicit"
+
+            norm_deck = dict(deck)
+            norm_deck["theme"] = resolved_theme
+
+            qa = builder.validate_deck(norm_deck)
             if not qa["ok"]:
                 raise wg.WorkspaceError("PPT_QA_FAILED", "PPT 版式或数据质检未通过: " + "; ".join(qa["errors"]))
 
-            slides = deck.get("slides") or []
+            slides = norm_deck.get("slides") or []
             slides_txt = json.dumps(slides, ensure_ascii=False)
             if req_kind == "final" and ("【待补" in slides_txt or "【待补" in meta_title):
                 raise wg.WorkspaceError("UNRESOLVED_PLACEHOLDER_IN_FINAL", "正式终稿 PPT 页面或标题中禁止残留 '【待补' 占位符。")
@@ -977,7 +1080,7 @@ def cmd_build_and_deliver(args: argparse.Namespace) -> int:
                 [wg.RELEASES_REGISTRY_REL, ".cache/tmp_releases", wg.PPT_RELEASE_ROOT],
             )
 
-            pptx_bytes = builder.build_pptx_bytes(deck)
+            pptx_bytes = builder.build_pptx_bytes(norm_deck)
             if pstate.get("fact_store_dir") and active_ids:
                 rendered_def = ppt_tpl.extract_pptx_slide_texts(pptx_bytes)
                 r_txts = [
@@ -999,16 +1102,17 @@ def cmd_build_and_deliver(args: argparse.Namespace) -> int:
                         )
             files = {
                 "年终述职汇报.pptx": pptx_bytes,
-                "deck.json": (json.dumps(deck, ensure_ascii=False, indent=2), "utf-8"),
+                "deck.json": (json.dumps(norm_deck, ensure_ascii=False, indent=2, sort_keys=True), "utf-8"),
             }
             if not args.no_html:
-                files["述职演示_演讲者预览.html"] = builder.build_html_preview_bytes(deck)
+                files["述职演示_演讲者预览.html"] = builder.build_html_preview_bytes(norm_deck)
 
             rel_meta = {
                 "mode": pstate.get("mode", "writer_release"),
                 "template_mode": False,
-                "theme": deck.get("theme", "dashi_research_light"),
-                "slide_count": len(deck["slides"]),
+                "theme": resolved_theme,
+                "theme_source": theme_source,
+                "slide_count": len(norm_deck["slides"]),
                 "doc_kind": req_kind,
                 "writer_dir": pstate.get("writer_dir", ""),
                 "writer_release_id": pstate.get("writer_release_id", ""),
@@ -1047,6 +1151,7 @@ def cmd_build_and_deliver(args: argparse.Namespace) -> int:
         "release_dir": pub["release_dir"],
         "version": pub["version"],
         "reused": pub["reused"],
+        "theme": rel_meta.get("theme"),
         "files": pub["files"],
         "qa_warnings": qa["warnings"],
         "next_action": "DELIVER_PPT_TO_USER",
@@ -1120,6 +1225,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--writer-release", default="", help="Optional specific Writer release_id, vN, or ppt_handoff.md path inside --writer-dir")
     p_prep.add_argument("--handoff", default="", help="Standalone ppt_handoff.md path")
     p_prep.add_argument("--template", default="", help="Optional read-only .pptx template to inspect and clone")
+    p_prep.add_argument("--theme", default="auto", help="Optional built-in PPT theme ('auto' to pick randomly from the 3 flagship themes, or one of 6 themes)")
     p_prep.add_argument("--output", default="", help="Optional output workspace directory")
     p_prep.add_argument("--cwd", default="", help="Optional initial working directory override")
     p_prep.add_argument("--sources", nargs="*", default=[], help="Optional extra protected source dirs")

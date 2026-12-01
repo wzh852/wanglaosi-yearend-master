@@ -37,6 +37,29 @@ ALLOWED_CRITIC_MODES = ("subagent", "new_session", "self_review_same_context")
 ALLOWED_EXPORT_FORMATS = ("docx", "html", "txt", "pdf")
 
 
+def _parse_docx_theme_arg(raw_val: Any, *, field_name: str = "docx_theme") -> str:
+    """Validate optional Word theme selector: omitted or 'auto' -> 'auto', or one of DOCX_FLAGSHIP_THEMES."""
+    if raw_val is None:
+        raise wg.WorkspaceError(
+            "INVALID_DOCX_THEME",
+            f"{field_name} 不能为 null；请省略、传 'auto'，或指定 {exporter.DOCX_FLAGSHIP_THEMES} 之一。",
+        )
+    if not isinstance(raw_val, str):
+        raise wg.WorkspaceError(
+            "INVALID_DOCX_THEME",
+            f"{field_name} 必须是字符串（'auto' 或 {exporter.DOCX_FLAGSHIP_THEMES} 之一）。",
+        )
+    val = raw_val.strip()
+    if val == "auto":
+        return "auto"
+    if val in exporter.DOCX_FLAGSHIP_THEMES:
+        return val
+    raise wg.WorkspaceError(
+        "INVALID_DOCX_THEME",
+        f"不支持的 Word 主题 '{val}'；可选: ('auto',) + {exporter.DOCX_FLAGSHIP_THEMES}。",
+    )
+
+
 def _iter_json_strings(obj: Any) -> List[str]:
     out: List[str] = []
     if isinstance(obj, str):
@@ -517,6 +540,8 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
         except Exception as exc:
             raise wg.WorkspaceError("DOCX_TEMPLATE_ERROR", f"解析 Word 模板失败: {exc}")
 
+    req_docx_theme = _parse_docx_theme_arg(getattr(args, "docx_theme", "auto"), field_name="--docx-theme")
+
     fs_info: Dict[str, Any] = {}
     style_profile: Optional[Dict[str, Any]] = None
     if args.fact_store != "":
@@ -664,6 +689,30 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
         elif insp_p.exists():
             raise wg.WorkspaceError("SYMLINK_FORBIDDEN", f"Refusing symlink at '{WRITER_DOCX_INSPECT_REL}'.")
 
+        resolved_docx_theme: Optional[str] = None
+        if docx_tpl_path is None:
+            if req_docx_theme == "auto":
+                prev_st_obj: Dict[str, Any] = {}
+                if old_state_txt is not None:
+                    try:
+                        loaded_prev = json.loads(old_state_txt)
+                        if isinstance(loaded_prev, dict):
+                            prev_st_obj = loaded_prev
+                    except Exception:
+                        prev_st_obj = {}
+                prev_req = str(prev_st_obj.get("docx_theme_requested") or "").strip()
+                prev_res = prev_st_obj.get("docx_theme_resolved")
+                if (
+                    (not prev_req or prev_req == "auto")
+                    and isinstance(prev_res, str)
+                    and prev_res in exporter.DOCX_FLAGSHIP_THEMES
+                ):
+                    resolved_docx_theme = prev_res
+                else:
+                    resolved_docx_theme = exporter.pick_random_docx_theme()
+            else:
+                resolved_docx_theme = req_docx_theme
+
         state = {
             "suite": wg.SUITE_NAME,
             "mode": "fact_store" if fs_info else "lightweight",
@@ -675,6 +724,9 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
             "protected_input_files": protected_inputs,
             "docx_template_path": str(docx_tpl_path) if docx_tpl_path else "",
             "docx_template_sha256": docx_tpl_spec["template_sha256"] if docx_tpl_spec else "",
+            "docx_theme_requested": req_docx_theme,
+            "docx_theme_resolved": resolved_docx_theme,
+            "docx_render_version": exporter.DOCX_RENDER_VERSION,
             "outline_sha256": "",
             "updated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
@@ -792,6 +844,9 @@ def cmd_prepare_workspace(args: argparse.Namespace) -> int:
         "report_period": fs_info.get("meta", {}).get("report_period", ""),
         "style_profile": style_profile,
         "docx_template": docx_tpl_summary,
+        "docx_theme_requested": state["docx_theme_requested"],
+        "docx_theme_resolved": state["docx_theme_resolved"],
+        "docx_render_version": state["docx_render_version"],
         "protected_source_dirs": protected_sources,
         "protected_input_files": protected_inputs,
         "auto_nested_in_parent": bool(res_info.get("auto_nested_in_parent")),
@@ -929,6 +984,9 @@ def _compute_bundle_digest(
     docx_template_plan: Optional[Dict[str, Any]] = None,
     docx_template_path: str = "",
     docx_template_sha256: str = "",
+    docx_mode: str = "editorial",
+    docx_theme_resolved: Optional[str] = None,
+    docx_render_version: str = "",
 ) -> str:
     payload_obj: Dict[str, Any] = {
         "doc_kind": doc_kind,
@@ -946,6 +1004,10 @@ def _compute_bundle_digest(
             payload_obj["toc_text_replacements_ordered"] = raw_toc
         payload_obj["docx_template_path"] = docx_template_path
         payload_obj["docx_template_sha256"] = docx_template_sha256
+    else:
+        payload_obj["docx_mode"] = docx_mode
+        payload_obj["docx_theme"] = docx_theme_resolved
+        payload_obj["docx_render_version"] = docx_render_version
     blob = json.dumps(payload_obj, ensure_ascii=False, sort_keys=True)
     return wg.sha256_str(blob)
 
@@ -954,6 +1016,8 @@ def _validate_writer_bundle_locked(
     out_dir: Path,
     payload: Dict[str, Any],
     already_locked_fs: bool = False,
+    audit_snapshot: Optional[Dict[str, Any]] = None,
+    allow_state_backfill: bool = False,
 ) -> Dict[str, Any]:
     doc_kind = str(payload.get("doc_kind", "")).strip()
     if doc_kind not in ("draft", "final"):
@@ -979,7 +1043,17 @@ def _validate_writer_bundle_locked(
     st_p = wg.assert_no_symlink_chain(out_dir, WRITER_STATE_REL)
     if not st_p.exists():
         raise wg.WorkspaceError("INVALID_WORKSPACE", "writer_state.json missing; run prepare-workspace first.")
+    st_reg, _ = wg.reconcile_pending_managed_files(out_dir)
+    st_ent = st_reg.get("files", {}).get(WRITER_STATE_REL)
+    if (
+        not isinstance(st_ent, dict)
+        or st_ent.get("kind") != "writer_state"
+        or not wg.is_managed_file_intact(out_dir, WRITER_STATE_REL, st_reg)
+    ):
+        raise wg.WorkspaceError("OVERWRITE_FORBIDDEN", f"Existing '{WRITER_STATE_REL}' is not an intact writer_state managed file.")
     wstate = json.loads(wg.read_text_nofollow(out_dir, WRITER_STATE_REL))
+
+    payload_req_theme = _parse_docx_theme_arg(payload["docx_theme"], field_name="docx_theme") if "docx_theme" in payload else "auto"
 
     docx_tpl_plan = payload.get("docx_template_plan")
     resolved_tpl_path = ""
@@ -987,6 +1061,7 @@ def _validate_writer_bundle_locked(
     tpl_text_blob = ""
     rendered_docx_bytes: Optional[bytes] = None
     rendered_docx_text = ""
+    rendered_docx_cites: Set[str] = set()
     plan_to_apply: Optional[Dict[str, Any]] = None
     if docx_tpl_plan is not None:
         if not isinstance(docx_tpl_plan, dict):
@@ -1092,6 +1167,7 @@ def _validate_writer_bundle_locked(
         try:
             rendered_docx_bytes, _ = docx_tpl.apply_docx_plan_raw(tpl_bytes, tpl_p, plan_to_apply)
             rendered_docx_text = docx_tpl.extract_docx_visible_text(rendered_docx_bytes)
+            rendered_docx_cites = docx_tpl.extract_docx_citation_ids(rendered_docx_bytes)
         except Exception as exc:
             raise wg.WorkspaceError("DOCX_TEMPLATE_ERROR", f"套用 Word 模板失败: {exc}")
         tpl_text_blob = "\n".join(_iter_json_strings(docx_tpl_plan))
@@ -1100,6 +1176,10 @@ def _validate_writer_bundle_locked(
                 "UNRESOLVED_PLACEHOLDER_IN_FINAL",
                 "Word 模板填充成品或方案中仍存在未决 '【待补' 占位符，请补齐或先以 'draft' 交付。",
             )
+        try:
+            rendered_docx_bytes = docx_tpl.migrate_docx_citations_to_traceability_appendix(rendered_docx_bytes)
+        except Exception as exc:
+            raise wg.WorkspaceError("DOCX_TEMPLATE_ERROR", f"Word 模板事实依据索引整理失败: {exc}")
         resolved_tpl_path = str(tpl_p)
         resolved_tpl_sha = live_tpl_sha
 
@@ -1146,11 +1226,12 @@ def _validate_writer_bundle_locked(
             if isinstance(dec, dict) and dec.get("decision") == "exclude" and not dec.get("stale")
         }
 
-        body_cites = set(FACT_ID_TOKEN_RE.findall(body_md))
-        checklist_cites = set(FACT_ID_TOKEN_RE.findall(checklist_md))
-        handoff_cites = set(FACT_ID_TOKEN_RE.findall(handoff_md))
+        body_cites = exporter.extract_prose_fact_citations(body_md)
+        checklist_cites = exporter.extract_prose_fact_citations(checklist_md)
+        handoff_cites = exporter.extract_prose_fact_citations(handoff_md)
         tpl_cites = set(FACT_ID_TOKEN_RE.findall(tpl_text_blob)) if tpl_text_blob else set()
-        rendered_docx_cites = set(FACT_ID_TOKEN_RE.findall(rendered_docx_text)) if rendered_docx_text else set()
+        if docx_tpl_plan is None:
+            rendered_docx_cites = set()
         all_cites = body_cites | checklist_cites | handoff_cites | tpl_cites | rendered_docx_cites
         deliverable_cites = body_cites | handoff_cites | tpl_cites | rendered_docx_cites
 
@@ -1223,6 +1304,76 @@ def _validate_writer_bundle_locked(
                 ],
             })
 
+    if docx_tpl_plan is not None:
+        docx_mode = "template"
+        effective_docx_theme: Optional[str] = None
+        effective_theme_source = "template"
+        effective_render_version = ""
+    else:
+        docx_mode = "editorial"
+        effective_render_version = exporter.DOCX_RENDER_VERSION
+        ws_req_raw = wstate.get("docx_theme_requested")
+        ws_req = str(ws_req_raw).strip() if isinstance(ws_req_raw, str) and ws_req_raw.strip() else ""
+        ws_res = wstate.get("docx_theme_resolved")
+        if ws_req and ws_req != "auto" and payload_req_theme != "auto" and payload_req_theme != ws_req:
+            raise wg.WorkspaceError(
+                "CONFLICTING_DOCX_THEME",
+                f"载荷 docx_theme='{payload_req_theme}' 与 prepare-workspace 绑定的主题 '{ws_req}' 冲突。",
+            )
+        snap_theme = (
+            audit_snapshot.get("docx_theme_resolved")
+            if isinstance(audit_snapshot, dict) and audit_snapshot.get("docx_mode") == "editorial"
+            else None
+        )
+        if ws_req and ws_req != "auto" and isinstance(snap_theme, str) and snap_theme and snap_theme != ws_req:
+            raise wg.WorkspaceError(
+                "CONFLICTING_DOCX_THEME",
+                f"审计快照主题 '{snap_theme}' 与工作区显式绑定的主题 '{ws_req}' 冲突。",
+            )
+        if payload_req_theme != "auto":
+            effective_docx_theme = payload_req_theme
+            effective_theme_source = "explicit_payload" if ws_req != payload_req_theme else "workspace_explicit"
+        elif ws_req and ws_req != "auto":
+            if allow_state_backfill and (
+                wstate.get("docx_theme_resolved") != ws_req
+                or wstate.get("docx_render_version") != effective_render_version
+            ):
+                wstate["docx_theme_resolved"] = ws_req
+                wstate["docx_render_version"] = effective_render_version
+                _safe_write_writer_cache(
+                    out_dir,
+                    WRITER_STATE_REL,
+                    json.dumps(wstate, ensure_ascii=False, indent=2),
+                    kind="writer_state",
+                )
+            effective_docx_theme = ws_req
+            effective_theme_source = "workspace_explicit"
+        else:
+            if isinstance(snap_theme, str) and snap_theme in exporter.DOCX_FLAGSHIP_THEMES:
+                effective_docx_theme = snap_theme
+                effective_theme_source = str(audit_snapshot.get("docx_theme_source") or "workspace_auto")  # type: ignore[union-attr]
+            elif isinstance(ws_res, str) and ws_res in exporter.DOCX_FLAGSHIP_THEMES:
+                effective_docx_theme = ws_res
+                effective_theme_source = "workspace_auto"
+            elif allow_state_backfill:
+                chosen = ws_req if (ws_req in exporter.DOCX_FLAGSHIP_THEMES) else exporter.pick_random_docx_theme()
+                wstate["docx_theme_requested"] = ws_req or "auto"
+                wstate["docx_theme_resolved"] = chosen
+                wstate["docx_render_version"] = effective_render_version
+                _safe_write_writer_cache(
+                    out_dir,
+                    WRITER_STATE_REL,
+                    json.dumps(wstate, ensure_ascii=False, indent=2),
+                    kind="writer_state",
+                )
+                effective_docx_theme = chosen
+                effective_theme_source = "workspace_auto"
+            else:
+                raise wg.WorkspaceError(
+                    "BUNDLE_AUDIT_STALE",
+                    "当前工作区尚未锁定有效的 Word 主题，请重新运行 'prepare-audit' 后再交付。",
+                )
+
     bundle_digest = _compute_bundle_digest(
         doc_kind,
         provided_outline_digest,
@@ -1232,6 +1383,9 @@ def _validate_writer_bundle_locked(
         docx_template_plan=docx_tpl_plan,
         docx_template_path=resolved_tpl_path,
         docx_template_sha256=resolved_tpl_sha,
+        docx_mode=docx_mode,
+        docx_theme_resolved=effective_docx_theme,
+        docx_render_version=effective_render_version,
     )
     return {
         "doc_kind": doc_kind,
@@ -1243,6 +1397,10 @@ def _validate_writer_bundle_locked(
         "rendered_docx_bytes": rendered_docx_bytes,
         "docx_template_path": resolved_tpl_path,
         "docx_template_sha256": resolved_tpl_sha,
+        "docx_mode": docx_mode,
+        "docx_theme_resolved": effective_docx_theme,
+        "docx_theme_source": effective_theme_source,
+        "docx_render_version": effective_render_version,
         "outline_digest": provided_outline_digest,
         "bundle_digest": bundle_digest,
         "wstate": wstate,
@@ -1309,7 +1467,12 @@ def cmd_prepare_audit(args: argparse.Namespace) -> int:
                     pre_unavail.get(fs_str)
                     or f"Upstream fact store '{fs_str}' was unavailable during canonical lock acquisition; retry after recovery.",
                 )
-        checked = _validate_writer_bundle_locked(out_dir, payload, already_locked_fs=fs_locked)
+        checked = _validate_writer_bundle_locked(
+            out_dir,
+            payload,
+            already_locked_fs=fs_locked,
+            allow_state_backfill=True,
+        )
         wstate = checked["wstate"]
         _check_protected_inputs_disjoint(
             out_dir,
@@ -1321,6 +1484,10 @@ def cmd_prepare_audit(args: argparse.Namespace) -> int:
             "doc_kind": checked["doc_kind"],
             "outline_digest": checked["outline_digest"],
             "fact_store_fingerprint": wstate.get("fact_store_fingerprint", ""),
+            "docx_mode": checked["docx_mode"],
+            "docx_theme_resolved": checked["docx_theme_resolved"],
+            "docx_theme_source": checked["docx_theme_source"],
+            "docx_render_version": checked["docx_render_version"],
             "prepared_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
         _safe_write_writer_cache(out_dir, WRITER_AUDIT_REL, json.dumps(audit_snap, ensure_ascii=False, indent=2), kind="writer_audit")
@@ -1331,6 +1498,9 @@ def cmd_prepare_audit(args: argparse.Namespace) -> int:
         "actual_output_dir": str(out_dir),
         "bundle_digest": checked["bundle_digest"],
         "outline_digest": checked["outline_digest"],
+        "docx_mode": checked["docx_mode"],
+        "docx_theme_resolved": checked["docx_theme_resolved"],
+        "docx_render_version": checked["docx_render_version"],
         "warnings": checked["warnings"],
         "cited_excerpts": checked["cited_excerpts"],
         "next_action": "COMPLETE_STEP5_SEMANTIC_AUDIT_THEN_DELIVER",
@@ -1362,6 +1532,14 @@ def cmd_deliver(args: argparse.Namespace) -> int:
         st_p = wg.assert_no_symlink_chain(out_dir, WRITER_STATE_REL)
         if not st_p.exists():
             raise wg.WorkspaceError("INVALID_WORKSPACE", "writer_state.json missing; run prepare-workspace first.")
+        st_reg_del, _ = wg.reconcile_pending_managed_files(out_dir)
+        st_ent_del = st_reg_del.get("files", {}).get(WRITER_STATE_REL)
+        if (
+            not isinstance(st_ent_del, dict)
+            or st_ent_del.get("kind") != "writer_state"
+            or not wg.is_managed_file_intact(out_dir, WRITER_STATE_REL, st_reg_del)
+        ):
+            raise wg.WorkspaceError("OVERWRITE_FORBIDDEN", f"Existing '{WRITER_STATE_REL}' is not an intact writer_state managed file.")
         wstate_pre = json.loads(wg.read_text_nofollow(out_dir, WRITER_STATE_REL))
         fs_locked = False
         if wstate_pre.get("mode") == "fact_store" and wstate_pre.get("fact_store_dir"):
@@ -1376,17 +1554,46 @@ def cmd_deliver(args: argparse.Namespace) -> int:
                 )
 
         _sync_upstream_revocations(out_dir, locked_norms, pre_unavail)
-        checked = _validate_writer_bundle_locked(out_dir, payload, already_locked_fs=fs_locked)
+        audit_p = wg.assert_no_symlink_chain(out_dir, WRITER_AUDIT_REL)
+        audit_data_pre: Optional[Dict[str, Any]] = None
+        if audit_p.exists():
+            aud_reg_del, _ = wg.reconcile_pending_managed_files(out_dir)
+            aud_ent_del = aud_reg_del.get("files", {}).get(WRITER_AUDIT_REL)
+            if (
+                not isinstance(aud_ent_del, dict)
+                or aud_ent_del.get("kind") != "writer_audit"
+                or not wg.is_managed_file_intact(out_dir, WRITER_AUDIT_REL, aud_reg_del)
+            ):
+                raise wg.WorkspaceError(
+                    "OVERWRITE_FORBIDDEN",
+                    f"Existing '{WRITER_AUDIT_REL}' is not an intact writer_audit managed file; re-run 'prepare-audit'.",
+                )
+            loaded_aud = json.loads(wg.read_text_nofollow(out_dir, WRITER_AUDIT_REL))
+            if not isinstance(loaded_aud, dict):
+                raise wg.WorkspaceError("BUNDLE_AUDIT_STALE", "writer_audit_snapshot.json is invalid; re-run 'prepare-audit'.")
+            audit_data_pre = loaded_aud
+
+        checked = _validate_writer_bundle_locked(
+            out_dir,
+            payload,
+            already_locked_fs=fs_locked,
+            audit_snapshot=audit_data_pre,
+            allow_state_backfill=False,
+        )
         if provided_bundle_digest != checked["bundle_digest"]:
             return 2, {
                 "error": f"[VALIDATION ERROR] BUNDLE_DRIFTED: Bundle changed since 'prepare-audit' (expected '{checked['bundle_digest']}', got '{provided_bundle_digest}'). Re-run 'prepare-audit' and Step 5 semantic audit."
             }
 
-        audit_p = wg.assert_no_symlink_chain(out_dir, WRITER_AUDIT_REL)
-        if not audit_p.exists():
+        if not audit_p.exists() or audit_data_pre is None:
             return 2, {"error": "[VALIDATION ERROR] writer_audit_snapshot.json missing; run 'prepare-audit' first."}
-        audit_data = json.loads(wg.read_text_nofollow(out_dir, WRITER_AUDIT_REL))
-        if audit_data.get("bundle_digest") != checked["bundle_digest"]:
+        audit_data = audit_data_pre
+        if (
+            audit_data.get("bundle_digest") != checked["bundle_digest"]
+            or audit_data.get("docx_mode") != checked["docx_mode"]
+            or audit_data.get("docx_theme_resolved") != checked["docx_theme_resolved"]
+            or audit_data.get("docx_render_version") != checked["docx_render_version"]
+        ):
             return 2, {"error": "[VALIDATION ERROR] BUNDLE_AUDIT_STALE: writer_audit_snapshot.json does not match current bundle; re-run 'prepare-audit'."}
 
         wstate = checked["wstate"]
@@ -1399,14 +1606,14 @@ def cmd_deliver(args: argparse.Namespace) -> int:
             req_formats = ["docx"]
         if not isinstance(req_formats, list):
             raise wg.WorkspaceError("INVALID_PAYLOAD", "export_formats must be a list of format names.")
-        clean_formats: List[str] = []
+        fmt_set: Set[str] = set()
         for fmt in req_formats:
             fn = str(fmt).strip().lower().lstrip(".")
             if fn and fn != "md":
                 if fn not in ALLOWED_EXPORT_FORMATS:
                     raise wg.WorkspaceError("UNSUPPORTED_EXPORT_FORMAT", f"Unsupported export format '{fn}'; allowed: {ALLOWED_EXPORT_FORMATS}")
-                if fn not in clean_formats:
-                    clean_formats.append(fn)
+                fmt_set.add(fn)
+        clean_formats: List[str] = [fn for fn in ALLOWED_EXPORT_FORMATS if fn in fmt_set]
 
         files: Dict[str, Any] = {
             body_filename: (checked["body_markdown"], "utf-8"),
@@ -1423,7 +1630,9 @@ def cmd_deliver(args: argparse.Namespace) -> int:
             [wg.RELEASES_REGISTRY_REL, ".cache/tmp_releases", ".cache/tmp", f"{wg.WRITER_RELEASE_ROOT}"],
         )
 
+        effective_render_theme = checked["docx_theme_resolved"] or exporter.DEFAULT_DOCX_THEME
         tpl_plan_used: Optional[Dict[str, Any]] = None
+        pdf_source_html_sha256 = ""
         for fmt in clean_formats:
             if fmt == "docx":
                 if checked.get("rendered_docx_bytes") is not None:
@@ -1434,13 +1643,61 @@ def cmd_deliver(args: argparse.Namespace) -> int:
                     files[f"{body_stem}.docx"] = checked["rendered_docx_bytes"]
                     files["docx_template_plan.json"] = (json.dumps(tpl_plan_used, ensure_ascii=False, indent=2), "utf-8")
                 else:
-                    files[f"{body_stem}.docx"] = exporter.render_docx_bytes(checked["body_markdown"], title=body_stem)
+                    files[f"{body_stem}.docx"] = exporter.render_docx_bytes(
+                        checked["body_markdown"], title=body_stem, theme=effective_render_theme
+                    )
             elif fmt == "html":
-                files[f"{body_stem}.html"] = exporter.render_html_bytes(checked["body_markdown"], title=body_stem)
+                files[f"{body_stem}.html"] = exporter.render_html_bytes(
+                    checked["body_markdown"], title=body_stem, theme=effective_render_theme
+                )
             elif fmt == "txt":
                 files[f"{body_stem}.txt"] = exporter.render_txt_bytes(checked["body_markdown"])
             elif fmt == "pdf":
-                files[f"{body_stem}.pdf"] = exporter.render_pdf_bytes(checked["body_markdown"], title=body_stem, tmp_dir=tmp_dir)
+                pdf_src_html = exporter.render_html_bytes(
+                    checked["body_markdown"], title=body_stem, theme=effective_render_theme
+                )
+                pdf_source_html_sha256 = wg.sha256_bytes(pdf_src_html)
+                reused_pdf_bytes: Optional[bytes] = None
+                pdf_name = f"{body_stem}.pdf"
+                reg_snap = wg.load_releases_registry(out_dir)
+                for prev_r in reversed(reg_snap.get("releases", [])):
+                    if (
+                        not isinstance(prev_r, dict)
+                        or prev_r.get("release_root") != wg.WRITER_RELEASE_ROOT
+                        or prev_r.get("revoked")
+                        or prev_r.get("status", "published") != "published"
+                    ):
+                        continue
+                    pmeta = prev_r.get("metadata") or {}
+                    if (
+                        pmeta.get("bundle_digest") == checked["bundle_digest"]
+                        and pmeta.get("export_formats") == clean_formats
+                        and pmeta.get("docx_theme_resolved") == checked["docx_theme_resolved"]
+                        and pmeta.get("docx_render_version") == checked["docx_render_version"]
+                        and pmeta.get("pdf_source_html_sha256") == pdf_source_html_sha256
+                    ):
+                        prev_rel_dir = str(prev_r.get("rel_dir", ""))
+                        prev_hashes = prev_r.get("file_hashes") or {}
+                        exp_pdf_hash = prev_hashes.get(pdf_name)
+                        if prev_rel_dir and exp_pdf_hash:
+                            try:
+                                cand_bytes = wg.read_bytes_nofollow(out_dir, f"{prev_rel_dir}/{pdf_name}")
+                                if wg.sha256_bytes(cand_bytes) == exp_pdf_hash:
+                                    reused_pdf_bytes = cand_bytes
+                                    break
+                            except Exception:
+                                pass
+                files[pdf_name] = (
+                    reused_pdf_bytes
+                    if reused_pdf_bytes is not None
+                    else exporter.render_pdf_bytes(
+                        checked["body_markdown"],
+                        title=body_stem,
+                        tmp_dir=tmp_dir,
+                        theme=effective_render_theme,
+                        html_bytes=pdf_src_html,
+                    )
+                )
 
         def _recheck_writer_before_publish() -> None:
             wg.check_disjoint_from_sources(out_dir, [Path(s) for s in wstate.get("protected_source_dirs", []) if s])
@@ -1454,26 +1711,33 @@ def cmd_deliver(args: argparse.Namespace) -> int:
                     raise wg.WorkspaceError("FACT_STORE_DRIFTED", "Fact store changed before publish; re-run prepare-workspace.")
 
         cstate = wstate.get("critic_state") or {}
+        pub_meta: Dict[str, Any] = {
+            "doc_kind": doc_kind,
+            "outline_digest": checked["outline_digest"],
+            "bundle_digest": checked["bundle_digest"],
+            "export_formats": clean_formats,
+            "docx_mode": checked["docx_mode"],
+            "docx_theme_resolved": checked["docx_theme_resolved"],
+            "docx_theme_source": audit_data.get("docx_theme_source", checked["docx_theme_source"]),
+            "docx_render_version": checked["docx_render_version"],
+            "docx_template_mode": bool(tpl_plan_used is not None),
+            "docx_template_path": checked.get("docx_template_path", ""),
+            "docx_template_sha256": checked.get("docx_template_sha256", ""),
+            "critic_revisions": int(cstate.get("revisions_applied", 0)) if cstate.get("outline_sha256") == checked["outline_digest"] else 0,
+            "mode": wstate.get("mode"),
+            "fact_store_dir": wstate.get("fact_store_dir", ""),
+            "organizer_release_id": wstate.get("organizer_release_id", ""),
+            "organizer_snapshot_digest": wstate.get("organizer_snapshot_digest", ""),
+            "protected_source_dirs": list(wstate.get("protected_source_dirs", [])),
+            "protected_input_files": protected_inputs,
+        }
+        if pdf_source_html_sha256:
+            pub_meta["pdf_source_html_sha256"] = pdf_source_html_sha256
         pub = wg.publish_versioned_release(
             out_dir,
             wg.WRITER_RELEASE_ROOT,
             files,
-            metadata={
-                "doc_kind": doc_kind,
-                "outline_digest": checked["outline_digest"],
-                "bundle_digest": checked["bundle_digest"],
-                "export_formats": clean_formats,
-                "docx_template_mode": bool(tpl_plan_used is not None),
-                "docx_template_path": checked.get("docx_template_path", ""),
-                "docx_template_sha256": checked.get("docx_template_sha256", ""),
-                "critic_revisions": int(cstate.get("revisions_applied", 0)) if cstate.get("outline_sha256") == checked["outline_digest"] else 0,
-                "mode": wstate.get("mode"),
-                "fact_store_dir": wstate.get("fact_store_dir", ""),
-                "organizer_release_id": wstate.get("organizer_release_id", ""),
-                "organizer_snapshot_digest": wstate.get("organizer_snapshot_digest", ""),
-                "protected_source_dirs": list(wstate.get("protected_source_dirs", [])),
-                "protected_input_files": protected_inputs,
-            },
+            metadata=pub_meta,
             pre_publish_check=_recheck_writer_before_publish,
         )
         protected_norm = {os.path.normcase(str(Path(p).resolve())) for p in protected_inputs if p}
@@ -1498,6 +1762,9 @@ def cmd_deliver(args: argparse.Namespace) -> int:
         "reused": pub["reused"],
         "files": pub["files"],
         "bundle_digest": checked["bundle_digest"],
+        "docx_mode": checked["docx_mode"],
+        "docx_theme_resolved": checked["docx_theme_resolved"],
+        "docx_render_version": checked["docx_render_version"],
         "warnings": checked["warnings"],
         "deterministic_checks_passed": [
             "工作区与源目录/受保护原稿隔离校验",
@@ -1632,6 +1899,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--sources", nargs="*", default=[], help="Optional read-only source directories")
     p_prep.add_argument("--input-files", nargs="*", default=[], help="User manuscript files that must never be overwritten")
     p_prep.add_argument("--docx-template", default="", help="Optional read-only Word (.docx) template to inspect and clone")
+    p_prep.add_argument("--docx-theme", default="auto", help="Optional editorial Word theme ('auto' or one of the 3 built-in flagship themes)")
     p_prep.add_argument("--cwd", default="", help="Optional initial working directory override")
     p_prep.add_argument("--reuse-fact-store", action="store_true", help="Reuse fact-store directory as output workspace")
 

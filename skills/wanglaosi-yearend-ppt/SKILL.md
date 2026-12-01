@@ -21,14 +21,14 @@ license: AGPL-3.0
 ## 启动前继承与默认值（避免打断一条龙流程）
 
 - **同一任务自动串联**：若刚由 `wanglaosi-yearend-writer` 生成了 `ppt_handoff.md`（或用户直接一口气要求“整理+写稿+做 PPT”），直接传 `--writer-dir "<Writer工作区>" --reuse-writer` 同区发布到 `PPT交付/版本_vN/`，自动继承上游的 `doc_kind`（`final`/`draft`）和风格，不再重复弹窗询问。
-- **独立使用或有外部模板时**：先确认 `ppt_handoff.md` 路径与 `.pptx` 模板路径（有模板则 `--template` 只读克隆保留母版与原生图表）；无外部模板时默认采用 `dashi_research_light`（冷白调研风，改编自大师的 AI 小灶 `dashi-ppt-skill` `theme07`），另主打可选 `dashi_atlas_dark`（深色图谱风，`theme06`）与 `dashi_cobalt_magazine`（深蓝杂志风，`theme09`），并兼容传统 `workplace_clean`、`gov_formal`、`executive_dark`。
+- **独立使用或有外部模板时**：先确认 `ppt_handoff.md` 路径与 `.pptx` 模板路径（有模板则 `--template` 只读克隆保留母版与原生图表）；无外部模板时默认自动从三套主力主题中**随机抽取 1 套**——`dashi_research_light`（冷白调研风，`theme07`）、`dashi_atlas_dark`（深色图谱风，`theme06`）、`dashi_cobalt_magazine`（深蓝杂志风，`theme09`）；也支持在 `prepare-workspace` 传 `--theme <主题ID>` 或在 `deck.json` 传具体 `"theme"` 显式点名（含兼容传统 `workplace_clean`、`gov_formal`、`executive_dark`）。
 
 ## 执行主线
 
 ### 第 1 步：只读锁定上游交接稿并初始化工作区
 
 ```bash
-bash "<SKILL_DIR>/scripts/run_py.sh" "<SKILL_DIR>/scripts/ppt_guard.py" prepare-workspace --writer-dir "<Writer工作区>" --writer-release "<可选，精确锁定v1/release_id或指定ppt_handoff.md>" --reuse-writer --template "<可选PPT模板.pptx>" --output "<可选独立输出目录，若传--reuse-writer可省略>"
+bash "<SKILL_DIR>/scripts/run_py.sh" "<SKILL_DIR>/scripts/ppt_guard.py" prepare-workspace --writer-dir "<Writer工作区>" --writer-release "<可选，精确锁定v1/release_id或指定ppt_handoff.md>" --reuse-writer --template "<可选PPT模板.pptx>" --theme "<可选，默认auto从3套主力主题随机选1套>" --output "<可选独立输出目录，若传--reuse-writer可省略>"
 ```
 （若独立使用 `ppt_handoff.md`，改用 `--handoff "<路径>"`；也可先运行 `<SKILL_DIR>/scripts/ppt_guard.py inspect-template --template "<路径>"` 只读读取模板各页槽位与图表结构。）
 
@@ -47,12 +47,12 @@ bash "<SKILL_DIR>/scripts/run_py.sh" "<SKILL_DIR>/scripts/ppt_guard.py" prepare-
 
 ### 第 3 步：硬质检、生成原生可编辑 `.pptx` 与 HTML 预览并交付
 
-默认 `deck.json` 模式传入 `{"theme": ..., "meta": ..., "slides": [...]}`；模板套用模式传入 `{"meta": {"title": "...", "doc_kind": "final"}, "template_plan": {...}}`：
+默认 `deck.json` 模式传入 `{"theme": "auto", "meta": ..., "slides": [...]}`（省略 `"theme"` 或传 `"auto"` 时自动沿用 `prepare-workspace` 抽中的主题；仅当用户明确点名某种风格时才填写具体主题 ID）；模板套用模式传入 `{"meta": {"title": "...", "doc_kind": "final"}, "template_plan": {...}}`：
 
 ```bash
 bash "<SKILL_DIR>/scripts/run_py.sh" "<SKILL_DIR>/scripts/ppt_guard.py" build-and-deliver --output "<actual_output_dir>" --stdin <<'EOF'
 {
-  "theme": "dashi_research_light",
+  "theme": "auto",
   "meta": {"title": "2026 年度个人工作述职汇报", "doc_kind": "final"},
   "slides": [...]
 }

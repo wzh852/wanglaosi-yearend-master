@@ -25,6 +25,7 @@ import io
 import json
 import math
 import re
+import secrets
 import zipfile
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,6 +37,23 @@ FIXED_ZIP_DT = (2026, 1, 1, 0, 0, 0)
 
 FONT_LATIN = "PingFang SC"
 FONT_EA = "微软雅黑"
+
+FLAGSHIP_THEMES: Tuple[str, ...] = (
+    "dashi_research_light",
+    "dashi_atlas_dark",
+    "dashi_cobalt_magazine",
+)
+CLASSIC_THEMES: Tuple[str, ...] = (
+    "workplace_clean",
+    "gov_formal",
+    "executive_dark",
+)
+DEFAULT_COMPAT_THEME = "dashi_research_light"
+
+
+def pick_random_flagship_theme() -> str:
+    """Pick one flagship PPT theme uniformly at random using stdlib secrets."""
+    return secrets.choice(FLAGSHIP_THEMES)
 
 def _wcag_luminance(hex_color: str) -> float:
     """Compute W3C WCAG 2.2 relative luminance (0.0 .. 1.0)."""
@@ -2370,7 +2388,7 @@ def build_html_preview_bytes(deck: Dict[str, Any]) -> bytes:
     accent_vivid = pal.get("accent_vivid", pal["accent"])
     meta = deck.get("meta") or {}
     title = _clean_display_text(meta.get("title") or deck["slides"][0].get("title") or "述职汇报预览")
-    safe_deck_json = json.dumps(deck, ensure_ascii=False).replace("</", "<\\/")
+    safe_deck_json = json.dumps(deck, ensure_ascii=False, sort_keys=True).replace("</", "<\\/")
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="zh-CN" data-skin="{html.escape(skin)}">

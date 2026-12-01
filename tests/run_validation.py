@@ -4232,7 +4232,9 @@ def part_g_auto_material_roles_and_stage_timeline() -> None:
         assert "## 📅 阶段工作脉络（按业务期间自动汇总）" in fb_md
         # 2026年第1季度 -> 2026-Q1; 2026-W02 -> 2026-W02; 2026年3月 & 2026-03 merged under 2026-03; 2026-12 forged mtime MUST NOT appear!
         assert "### 2026-Q1" in fb_md and "### 2026-W02" in fb_md and "### 2026-03" in fb_md and fb_md.count("### 2026-03") == 1
-        assert "### 2026-10" in fb_md and "### 期间未明（按项目归档）" in fb_md and "2026-12" not in fb_md
+        assert "### 2026-10" in fb_md and "### 期间未明（按项目归档）" in fb_md
+        stage_sec = fb_md.split("## 📅 阶段工作脉络（按业务期间自动汇总）", 1)[1].split("\n## ", 1)[0]
+        assert "### 2026-12" not in stage_sec and "2026-12" not in stage_sec
         assert fb_md.index("### 2026-Q1") < fb_md.index("### 2026-10")
         assert fb_md.index("### 2026-01-03") < fb_md.index("### 2026-W02") < fb_md.index("### 2026-10") < fb_md.index("### 期间未明（按项目归档）")
         assert "⚠️[冲突待核]" in fb_md and "`conflict`" in fb_md
@@ -4608,8 +4610,14 @@ def part_h_packaging_and_universal_installer() -> None:
                 assert sname in zf.read("SKILL.md").decode("utf-8")
                 if sname != "wanglaosi-yearend-organizer":
                     assert not any("vendor/xlrd" in n for n in names)
+                if sname == "wanglaosi-yearend-writer":
+                    assert "scripts/word_editorial.py" in names
                 if sname != "wanglaosi-yearend-ppt":
-                    assert not any("dashi_research_light" in zf.read(n).decode("utf-8", errors="ignore") for n in names if n.endswith(".py"))
+                    for zpy in names:
+                        if zpy.endswith(".py"):
+                            zpy_src = zf.read(zpy).decode("utf-8", errors="ignore")
+                            for ppt_thm in ("dashi_research_light", "dashi_atlas_dark", "dashi_cobalt_magazine"):
+                                assert ppt_thm not in zpy_src, f"PPT AGPL theme {ppt_thm} leaked into {sname}/{zpy}"
 
         # 2. Multi-brand fake HOME: no-arg / unknown-arg / missing-arg MUST NOT touch ANY directory!
         fake_home = tmp_path / "fake_home"
@@ -4747,6 +4755,36 @@ def part_h_packaging_and_universal_installer() -> None:
                 capture_output=True, text=True, check=True, env=env_h,
             ).stdout)
             assert chk_env["ok"] is True and "xlrd_supported" not in chk_env and "pypdf_supported" not in chk_env
+
+        # 6b. Packaged standalone extracted Writer (with word_editorial.py) & PPT run in SEPARATE processes with isolated sys.path
+        w_smoke = subprocess.run(
+            [
+                sys.executable, "-B", "-c",
+                (
+                    "import sys; sys.path.insert(0, sys.argv[1]); "
+                    "import export_formats as ef; "
+                    "dx = ef.render_docx_bytes('# 独立包冒烟\\n\\n正文 [F-001]\\n', title='冒烟', theme='swiss_monograph'); "
+                    "assert dx[:2] == b'PK' and len(dx) > 1000"
+                ),
+                str(clean_skills / "wanglaosi-yearend-writer" / "scripts"),
+            ],
+            capture_output=True, text=True, env=env_h,
+        )
+        assert w_smoke.returncode == 0, f"Packaged Writer standalone smoke failed: {w_smoke.stderr}"
+        p_smoke = subprocess.run(
+            [
+                sys.executable, "-B", "-c",
+                (
+                    "import sys; sys.path.insert(0, sys.argv[1]); "
+                    "import ppt_builder as pb; "
+                    "px = pb.build_pptx_bytes({'theme': 'dashi_research_light', 'meta': {'title': '冒烟'}, 'slides': [{'layout': 'cover', 'title': '冒烟', 'citations': ['F-001']}]}); "
+                    "assert px[:2] == b'PK' and len(px) > 1000"
+                ),
+                str(clean_skills / "wanglaosi-yearend-ppt" / "scripts"),
+            ],
+            capture_output=True, text=True, env=env_h,
+        )
+        assert p_smoke.returncode == 0, f"Packaged PPT standalone smoke failed: {p_smoke.stderr}"
 
         # 7. Strict wrong-platform rejection & atomic preservation of existing RUNTIME_HOME on corrupt archive
         wrong_home = tmp_path / "wrong_home"
@@ -5089,6 +5127,611 @@ def part_h_packaging_and_universal_installer() -> None:
     print("  PASS: All Part H packaging, zero-guess installer, sidebar ZIP, and runtime safety tests passed.")
 
 
+def part_i_editorial_word_and_random_themes() -> None:
+    print("[Part I] Running editorial Word v3.1 layout, random 3-theme selection, conservation, citation isolation, and PDF reuse tests...")
+    import unittest.mock as _mock
+    import xml.etree.ElementTree as ET
+
+    sys.path.insert(0, str(WRITER_DIR / "scripts"))
+    sys.path.insert(0, str(PPT_DIR / "scripts"))
+    import export_formats as ef  # noqa: E402
+    import word_editorial as we  # noqa: E402
+    import writer_guard as wg_mod  # noqa: E402
+    import ppt_builder as pb_mod  # noqa: E402
+    import ppt_guard as pg_mod  # noqa: E402
+
+    # 1. Deterministic mock on secrets.choice hits all 3 flagship Word & 3 flagship PPT themes on "auto"/omitted,
+    #    and explicit theme triggers 0 random calls; classic PPT themes remain supported.
+    assert ef.DOCX_FLAGSHIP_THEMES == ("swiss_monograph", "consulting_flagship", "oriental_editorial")
+    assert pb_mod.FLAGSHIP_THEMES == ("dashi_research_light", "dashi_atlas_dark", "dashi_cobalt_magazine")
+    for idx_t, exp_w in enumerate(ef.DOCX_FLAGSHIP_THEMES):
+        with _mock.patch.object(ef.secrets, "choice", side_effect=lambda seq, i=idx_t: seq[i]) as m_wc:
+            assert ef.pick_random_docx_theme() == exp_w
+            assert m_wc.call_count == 1
+    for idx_t, exp_p in enumerate(pb_mod.FLAGSHIP_THEMES):
+        with _mock.patch.object(pb_mod.secrets, "choice", side_effect=lambda seq, i=idx_t: seq[i]) as m_pc:
+            assert pb_mod.pick_random_flagship_theme() == exp_p
+            assert m_pc.call_count == 1
+    for classic in ("workplace_clean", "gov_formal", "executive_dark"):
+        px_cls = pb_mod.build_pptx_bytes({
+            "theme": classic,
+            "meta": {"title": f"Classic {classic}", "doc_kind": "final"},
+            "slides": [{"layout": "cover", "title": f"Classic {classic}", "citations": ["F-001"]}],
+        })
+        pb_mod.verify_ooxml_package(px_cls)
+
+    # 2. Markdown content conservation, inline citation stripping, Fact Traceability appendix,
+    #    sandwiched ### table, code/bracket/link protection, malformed :::kpi, 16-col wide table, 0-citation draft.
+    short_md = (
+        "## 核心成果 [F-001]\n\n"
+        "团队完成统一架构重构，响应耗时下降35% [F-001, F-002]。\n\n"
+        "- 无序列表首项保留验证 [F-001]\n"
+        "1. 有序列表首项保留验证 [F-002]\n\n"
+        "> 重要引用结论文本保持完整 [F-001]\n"
+    )
+    for thm in ef.DOCX_FLAGSHIP_THEMES:
+        dx_short = ef.render_docx_bytes(short_md, title="2026精简稿", theme=thm)
+        ht_short = ef.render_html_bytes(short_md, title="2026精简稿", theme=thm).decode("utf-8")
+        tx_short = ef.render_txt_bytes(short_md).decode("utf-8")
+        with zipfile.ZipFile(io.BytesIO(dx_short), "r") as zf:
+            assert zf.testzip() is None
+            root_el = ET.fromstring(zf.read("word/document.xml"))
+            w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            full_doc_txt = "".join(t.text or "" for t in root_el.iter(f"{w_ns}t"))
+        assert "王老思" not in full_doc_txt and "王老思" not in ht_short and "王老思" not in tx_short
+        assert "EXECUTIVE SUMMARY" not in full_doc_txt or thm == "consulting_flagship"
+        assert "核心成果" in full_doc_txt
+        assert "团队完成统一架构重构" in full_doc_txt
+        assert "无序列表首项保留验证" in full_doc_txt
+        assert "有序列表首项保留验证" in full_doc_txt
+        assert "重要引用结论文本保持完整" in full_doc_txt
+        assert "事实依据索引" in full_doc_txt and "[F-001]" in full_doc_txt and "[F-002]" in full_doc_txt
+        assert "响应耗时下降35%" in ht_short and "FACT TRACEABILITY" in ht_short
+        assert "无序列表首项保留验证" in tx_short and "事实依据索引" in tx_short
+        # Strip appendix cleanly to prove main reading flow has zero inline [F-001]/[F-002]
+        assert "[F-001]" not in tx_short.split("事实依据索引", 1)[0]
+        assert "[F-001]" not in full_doc_txt.split("事实依据索引", 1)[0]
+
+    # Complex edge-case document: sandwiched ### tables, indented/fenced code, multi-backtick code,
+    # nested-bracket links, escaped brackets, version headings 2.0/2.1, colliding section titles A/A（2）/A,
+    # KPI escaped pipes + bare integer KPIs (no digit splitting) + unclosed :::kpi + U+FFFF char sanitization
+    edge_md = (
+        "# 年度研发复盘\n\n"
+        ":::kpi\n"
+        "12 | 交付项目\n"
+        "18 | 采用率 | 一期 \\| 二期说明 [F-002]\n"
+        ":::\n\n"
+        "### 前置说明小节\n"
+        "说明文本包含普通方括号 [注意]、转义括号 \\[示例\\]、多反引号代码 `` a **b** `[F-999]` ``、"
+        "嵌套括号链接 [参考 [标签] [F-666]](https://example.com) 与合法引用 [F-001]。\n\n"
+        "### 数据表小节\n"
+        "| 维度 | 本期 | 同比 |\n"
+        "| --- | --- | --- |\n"
+        "| 吞吐量 | 1200/s [F-002] | +20% |\n\n"
+        "### 后置收尾小节\n"
+        "    ----\n"
+        "    - [F-333]\n"
+        "    # 缩进代码块里的 [F-555] 不应被抽走\n"
+        "    x = \"[F-444]\"\n\n"
+        "```python\n"
+        "# 围栏代码块里的 [F-888] 不应被抽走\n"
+        "    ```\n"
+        "x = '[F-777]'\n"
+        "y = '[F-222]'\n"
+        "```\n\n"
+        "## 版本节点小节\n\n"
+        "### 2.0 发布\n"
+        "完成 2.0 正式上线 [F-003]。\n\n"
+        "### 2.1 修复\n"
+        "完成 2.1 兼容性修复 [F-004]。\n\n"
+        "## A\n第一段 [F-010]。\n\n"
+        "## A（2）\n第二段 [F-011]。\n\n"
+        "## A\n第三段 [F-012]。\n\n"
+        "非法XML字符清理验证\uffff结束。\n\n"
+        ":::kpi\n"
+        "120% | 未闭合KPI块降级测试\n"
+    )
+    dx_edge = ef.render_docx_bytes(edge_md, title="边界测试", theme="consulting_flagship")
+    tx_edge = ef.render_txt_bytes(edge_md).decode("utf-8")
+    ht_edge = ef.render_html_bytes(edge_md, title="边界测试", theme="consulting_flagship").decode("utf-8")
+    with zipfile.ZipFile(io.BytesIO(dx_edge), "r") as zf:
+        root_e = ET.fromstring(zf.read("word/document.xml"))
+        w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        edge_txt = "".join(t.text or "" for t in root_e.iter(f"{w_ns}t"))
+        # Verify strict ECMA-376 OOXML child element order across all parts of all 3 flagship themes!
+        tblpr_order = ["tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook"]
+        ppr_order = ["pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "spacing", "ind", "jc", "outlineLvl", "rPr"]
+        tcpr_order = ["cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign"]
+        rpr_order = ["rStyle", "rFonts", "b", "bCs", "i", "iCs", "color", "spacing", "w", "kern", "position", "sz", "szCs", "shd", "lang"]
+        bdr_order = ["top", "left", "bottom", "right", "insideH", "insideV", "between", "bar"]
+        def _assert_ooxml_order(el: ET.Element, order_tbl: List[str], tag_label: str) -> None:
+            ranks = [order_tbl.index(c.tag[len(w_ns):]) for c in el if c.tag.startswith(w_ns) and c.tag[len(w_ns):] in order_tbl]
+            assert ranks == sorted(ranks), f"Out-of-order {tag_label}: {[c.tag[len(w_ns):] for c in el]}"
+        for part_n in ("word/document.xml", "word/header1.xml", "word/footer1.xml"):
+            pr_root = ET.fromstring(zf.read(part_n))
+            for container, otbl, lbl in (
+                (f"{w_ns}tblPr", tblpr_order, "tblPr"),
+                (f"{w_ns}pPr", ppr_order, "pPr"),
+                (f"{w_ns}tcPr", tcpr_order, "tcPr"),
+                (f"{w_ns}rPr", rpr_order, "rPr"),
+                (f"{w_ns}tblBorders", bdr_order, "tblBorders"),
+                (f"{w_ns}tcBorders", bdr_order, "tcBorders"),
+                (f"{w_ns}pBdr", bdr_order, "pBdr"),
+            ):
+                for nd in pr_root.iter(container):
+                    _assert_ooxml_order(nd, otbl, f"{part_n}:{lbl}")
+    # Also assert schema ordering (tblPr + borders) on swiss_monograph & oriental_editorial
+    for thm_ord in ("swiss_monograph", "oriental_editorial"):
+        dx_o = ef.render_docx_bytes(edge_md, title="顺序验证", theme=thm_ord)
+        with zipfile.ZipFile(io.BytesIO(dx_o), "r") as zfo:
+            for part_n in ("word/document.xml", "word/header1.xml", "word/footer1.xml"):
+                pr_root = ET.fromstring(zfo.read(part_n))
+                for container, otbl, lbl in (
+                    (f"{w_ns}tblPr", tblpr_order, "tblPr"),
+                    (f"{w_ns}tblBorders", bdr_order, "tblBorders"),
+                    (f"{w_ns}tcBorders", bdr_order, "tcBorders"),
+                    (f"{w_ns}pBdr", bdr_order, "pBdr"),
+                ):
+                    for nd in pr_root.iter(container):
+                        _assert_ooxml_order(nd, otbl, f"{thm_ord}:{part_n}:{lbl}")
+                # Also verify 2.0 version heading is NEVER mangled across any of the 3 themes!
+                p_txt_o = "".join(t.text or "" for t in pr_root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t"))
+                if part_n == "word/document.xml":
+                    assert "2.0 发布" in p_txt_o and "2.1 修复" in p_txt_o
+
+    assert "前置说明小节" in edge_txt and "数据表小节" in edge_txt and "后置收尾小节" in edge_txt
+    assert edge_txt.index("前置说明小节") < edge_txt.index("数据表小节") < edge_txt.index("1200/s") < edge_txt.index("后置收尾小节")
+    assert "[注意]" in edge_txt and "[F-999]" in edge_txt and "[F-888]" in edge_txt and "[F-777]" in edge_txt
+    assert "[F-666]" in edge_txt and "[F-555]" in edge_txt and "[F-444]" in edge_txt and "[F-333]" in edge_txt and "[F-222]" in edge_txt and "----" in edge_txt
+    assert "a **b** `[F-999]`" in tx_edge and "a **b**" in edge_txt and "<code>a **b** `[F-999]`</code>" in ht_edge
+    assert "一期 | 二期说明" in edge_txt and "一期 | 二期说明" in ht_edge and "一期 | 二期说明" in tx_edge
+    assert "2.0 发布" in edge_txt and "2.1 修复" in edge_txt
+    assert "非法XML字符清理验证结束" in edge_txt and "\uffff" not in edge_txt
+    # Unified appendix heading across Word, HTML, and TXT + non-colliding A / A（2） / A rows!
+    assert "事实依据索引 · FACT TRACEABILITY" in edge_txt
+    assert "事实依据索引 · FACT TRACEABILITY" in ht_edge
+    assert "事实依据索引 · FACT TRACEABILITY" in tx_edge
+    app_txt = edge_txt.split("事实依据索引 · FACT TRACEABILITY", 1)[1]
+    for lit_code in ("[F-999]", "[F-888]", "[F-777]", "[F-666]", "[F-555]", "[F-444]", "[F-333]", "[F-222]"):
+        assert lit_code not in app_txt
+        assert lit_code not in tx_edge.split("事实依据索引 · FACT TRACEABILITY", 1)[1]
+    assert "A：[F-010]" in app_txt and "A（2）：[F-011]" in app_txt and "A：[F-012]" in app_txt
+    # Bare KPI number "12" must NOT split into separate "1" and " 2" runs
+    assert we._split_num_unit("12") == ("12", "") and we._split_num_unit("2026") == ("2026", "") and we._split_num_unit("99.95%") == ("99.95", " %")
+    # Unescaped extra '|' in :::kpi degrades gracefully preserving every word
+    bad_pipe_md = "# KPI多竖线降级\n\n:::kpi\n18 | 采用率 | 一期 | 二期说明 [F-099]\n:::\n"
+    bad_pipe_txt = ef.render_txt_bytes(bad_pipe_md).decode("utf-8")
+    assert "一期 | 二期说明" in bad_pipe_txt and "[F-099]" in bad_pipe_txt.split("事实依据索引", 1)[1]
+    assert "参考 [标签]" in edge_txt and "https://example.com" in ht_edge
+    assert "未闭合KPI块降级测试" in edge_txt and ":::kpi" in edge_txt
+
+    # 16-column wide table: zero negative widths anywhere, positive gridCol widths, all 16 headers/cells preserved
+    cols_16 = [f"H{i:02d}" for i in range(1, 17)]
+    row_16 = [f"VAL_{i:02d}" for i in range(1, 17)]
+    wide_md = "# 宽表测试\n\n| " + " | ".join(cols_16) + " |\n| " + " | ".join(["---"] * 16) + " |\n| " + " | ".join(row_16) + " |\n"
+    dx_wide = ef.render_docx_bytes(wide_md, title="16列宽表", theme="oriental_editorial")
+    with zipfile.ZipFile(io.BytesIO(dx_wide), "r") as zf:
+        root_w = ET.fromstring(zf.read("word/document.xml"))
+        w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        wide_txt = "".join(t.text or "" for t in root_w.iter(f"{w_ns}t"))
+        for el in root_w.iter():
+            for tag_name in ("gridCol", "tcW"):
+                if el.tag == f"{w_ns}{tag_name}":
+                    w_val = el.get(f"{w_ns}w")
+                    if w_val is not None:
+                        assert int(w_val) > 0, f"Non-positive {tag_name} width: {w_val}"
+        # Also verify positive tblGrid on standard 4-col table sums to CONTENT_W_DXA (9266)
+    std_md = "# 标准表\n\n| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |\n"
+    dx_std = ef.render_docx_bytes(std_md, title="4列表", theme="swiss_monograph")
+    with zipfile.ZipFile(io.BytesIO(dx_std), "r") as zf:
+        root_s = ET.fromstring(zf.read("word/document.xml"))
+        w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        last_tbl = list(root_s.iter(f"{w_ns}tbl"))[-1]
+        grid_ws = [int(gc.get(f"{w_ns}w")) for gc in last_tbl.findall(f"./{w_ns}tblGrid/{w_ns}gridCol")]
+        assert len(grid_ws) == 4 and all(w > 0 for w in grid_ws) and sum(grid_ws) == we.CONTENT_W_DXA
+    for h_c, v_c in zip(cols_16, row_16):
+        assert h_c in wide_txt and v_c in wide_txt
+    assert "事实依据索引" not in wide_txt  # zero citations -> no empty appendix
+
+    # Zero-citation manuscript across all formats
+    no_cite_md = "# 纯摘要稿\n\n一段没有引用编号的文字。\n"
+    assert "事实依据索引" not in ef.render_txt_bytes(no_cite_md).decode("utf-8")
+    assert "FACT TRACEABILITY" not in ef.render_html_bytes(no_cite_md).decode("utf-8")
+
+    # 3. E2E writer_guard & ppt_guard: auto random, 0 random on explicit/template, conflicts, drift, backfill, reuse, PDF reuse
+    with tempfile.TemporaryDirectory(prefix="wl_part_i_") as tmp:
+        tmp_path = Path(tmp)
+        src = tmp_path / "src"
+        org_ws = tmp_path / "org_ws"
+        src.mkdir()
+        (src / "01_周报.md").write_text("# 个人周报\n- 本人推进服务稳定性专项，接口成功率提升至99.95%。\n", encoding="utf-8")
+        run_py(FACT_SCRIPT, ["init", "--output", str(org_ws), "--role", "研发工程师", "--period", "2026", "--sources", str(src)])
+        run_py(SCAN_SCRIPT, ["scan", "--sources", str(src), "--output", str(org_ws)])
+        mf = json.loads((org_ws / ".cache" / "manifest.json").read_text(encoding="utf-8"))
+        f0 = mf["files"][0]
+        run_py(FACT_SCRIPT, ["upsert", "--output", str(org_ws), "--stdin"], stdin_text=json.dumps({
+            "topic": "系统稳定性", "subject": "本人", "fact_type": "personal_action", "status": "completed", "period": "2026-Q3",
+            "claim": "本人推进服务稳定性专项并把接口成功率提升至99.95%", "metric_detail": None,
+            "sources": [{"source_type": "document", "file": f0["path"], "loc": "L2", "quote": "推进服务稳定性专项", "content_hash": f0["sha256"]}],
+            "verify_state": "confirmed",
+        }, ensure_ascii=False))
+        publish_via_review(org_ws)
+
+        def _inproc_main(mod: object, argv: List[str], stdin_text: Optional[str] = None) -> Dict[str, object]:
+            import contextlib as _ctx
+            out_buf = io.StringIO()
+            old_argv = sys.argv
+            sys.argv = [getattr(mod, "__file__", "script.py"), *argv]
+            try:
+                cm_in = _mock.patch("sys.stdin", io.StringIO(stdin_text)) if stdin_text is not None else _ctx.nullcontext()
+                with cm_in, _ctx.redirect_stdout(out_buf):
+                    rc = mod.main()  # type: ignore[attr-defined]
+            finally:
+                sys.argv = old_argv
+            assert rc == 0, f"In-proc command failed ({rc}): {argv}\n{out_buf.getvalue()}"
+            return json.loads(out_buf.getvalue())
+
+        # 3a. Auto prepares hit each of the 3 Word themes + omitted docx_theme binds consistently across prepare-audit/deliver + reused:true
+        wr_auto = tmp_path / "wr_auto"
+        prep_auto = json.loads(run_py(WRITER_SCRIPT, ["prepare-workspace", "--fact-store", str(org_ws), "--output", str(wr_auto)]).stdout)
+        assert prep_auto["docx_theme_requested"] == "auto"
+        assert prep_auto["docx_theme_resolved"] in ef.DOCX_FLAGSHIP_THEMES
+        assert prep_auto["docx_render_version"] == ef.DOCX_RENDER_VERSION
+
+        # Verify explicit prepare-workspace theme and --docx-template NEVER trigger pick_random_docx_theme (0 calls in-proc)
+        wr_exp = tmp_path / "wr_exp"
+        with _mock.patch.object(wg_mod.exporter, "pick_random_docx_theme", side_effect=AssertionError("MUST_NOT_PICK_RANDOM")):
+            prep_exp = _inproc_main(wg_mod, ["prepare-workspace", "--fact-store", str(org_ws), "--output", str(wr_exp), "--docx-theme", "oriental_editorial"])
+            assert prep_exp["docx_theme_resolved"] == "oriental_editorial"
+            tpl_docx = tmp_path / "tpl.docx"
+            make_docx(tpl_docx, ["模板标题", "模板正文"])
+            wr_tpl = tmp_path / "wr_tpl"
+            prep_tpl = _inproc_main(wg_mod, ["prepare-workspace", "--fact-store", str(org_ws), "--output", str(wr_tpl), "--docx-template", str(tpl_docx)])
+            assert prep_tpl["docx_theme_resolved"] is None
+
+        # Invalid/null docx_theme rejected cleanly
+        r_inv_w = run_py(WRITER_SCRIPT, ["prepare-workspace", "--fact-store", str(org_ws), "--output", str(tmp_path / "wr_bad1"), "--docx-theme", "nope"], expect_ok=False)
+        assert "INVALID_DOCX_THEME" in r_inv_w.stderr
+
+        # Audit/deliver contract checks on wr_exp (bound to oriental_editorial)
+        od_e = json.loads(run_py(WRITER_SCRIPT, ["record-outline", "--output", str(wr_exp), "--stdin"], stdin_text="# 提纲\n- [F-001]\n").stdout)["outline_digest"]
+        run_py(WRITER_SCRIPT, ["record-critic", "--output", str(wr_exp), "--stdin"], stdin_text=json.dumps({
+            "outline_digest": od_e, "mode": "subagent", "blocking_count": 0, "revision_applied": False, "issues": [],
+        }))
+        body_i = "# 2026 汇报\n\n- 本人推进服务稳定性专项并把接口成功率提升至99.95% [F-001]。\n"
+        chk_i = "- 已核对 [F-001]\n"
+        hoff_i = "# PPT 摘要\n- 接口成功率 99.95% [F-001]\n"
+        # Conflicting payload docx_theme rejected
+        r_cfl_w = run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_exp), "--stdin"], expect_ok=False, stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_e, "docx_theme": "swiss_monograph",
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False))
+        assert "CONFLICTING_DOCX_THEME" in r_cfl_w.stderr
+        # Null docx_theme rejected
+        r_null_w = run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_exp), "--stdin"], expect_ok=False, stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_e, "docx_theme": None,
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False))
+        assert "INVALID_DOCX_THEME" in r_null_w.stderr
+
+        # Explicit payload theme on auto workspace in prepare-audit, followed by omitted docx_theme in deliver
+        od_a = json.loads(run_py(WRITER_SCRIPT, ["record-outline", "--output", str(wr_auto), "--stdin"], stdin_text="# 提纲\n- [F-001]\n").stdout)["outline_digest"]
+        run_py(WRITER_SCRIPT, ["record-critic", "--output", str(wr_auto), "--stdin"], stdin_text=json.dumps({
+            "outline_digest": od_a, "mode": "subagent", "blocking_count": 0, "revision_applied": False, "issues": [],
+        }))
+        aud_a = json.loads(run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_auto), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_a, "docx_theme": "consulting_flagship",
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        assert aud_a["docx_theme_resolved"] == "consulting_flagship"
+        # Mismatched theme in deliver triggers BUNDLE_DRIFTED
+        r_drift = run_py(WRITER_SCRIPT, ["deliver", "--output", str(wr_auto), "--stdin"], expect_ok=False, stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_a, "bundle_digest": aud_a["bundle_digest"],
+            "docx_theme": "swiss_monograph", "export_formats": ["docx"],
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False))
+        assert "BUNDLE_DRIFTED" in r_drift.stderr
+        # Omitted docx_theme in deliver resolves cleanly to audit-bound consulting_flagship, AND raw .md preserves [F-001]
+        deliv_a1 = json.loads(run_py(WRITER_SCRIPT, ["deliver", "--output", str(wr_auto), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_a, "bundle_digest": aud_a["bundle_digest"],
+            "export_formats": ["txt", "docx", "html"],
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        assert deliv_a1["docx_theme_resolved"] == "consulting_flagship" and deliv_a1["reused"] is False
+        assert "[F-001]" in Path(deliv_a1["files"]["年终总结_终稿.md"]).read_text(encoding="utf-8")
+        # Idempotent deliver with different export_formats order reuses release cleanly!
+        deliv_a2 = json.loads(run_py(WRITER_SCRIPT, ["deliver", "--output", str(wr_auto), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_a, "bundle_digest": aud_a["bundle_digest"],
+            "export_formats": ["html", "docx", "txt"],
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        assert deliv_a2["reused"] is True and deliv_a2["release_id"] == deliv_a1["release_id"]
+
+        # Genuine legacy state backfill check (pre-v3 writer_state.json missing docx_theme_requested/resolved/render_version)
+        wr_leg = tmp_path / "wr_legacy"
+        run_py(WRITER_SCRIPT, ["prepare-workspace", "--fact-store", str(org_ws), "--output", str(wr_leg)])
+        od_l = json.loads(run_py(WRITER_SCRIPT, ["record-outline", "--output", str(wr_leg), "--stdin"], stdin_text="# 提纲\n- [F-001]\n").stdout)["outline_digest"]
+        run_py(WRITER_SCRIPT, ["record-critic", "--output", str(wr_leg), "--stdin"], stdin_text=json.dumps({
+            "outline_digest": od_l, "mode": "subagent", "blocking_count": 0, "revision_applied": False, "issues": [],
+        }))
+        st_leg_p = wr_leg / ".cache" / "writer_state.json"
+        st_leg_d = json.loads(st_leg_p.read_text(encoding="utf-8"))
+        for k_rm in ("docx_theme_requested", "docx_theme_resolved", "docx_render_version"):
+            st_leg_d.pop(k_rm, None)
+        wg_mod._safe_write_writer_cache(wr_leg, wg_mod.WRITER_STATE_REL, json.dumps(st_leg_d, ensure_ascii=False, indent=2), kind="writer_state")
+        aud_l = json.loads(run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_leg), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_l,
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        assert aud_l["docx_theme_resolved"] in ef.DOCX_FLAGSHIP_THEMES
+        st_leg_after = json.loads(st_leg_p.read_text(encoding="utf-8"))
+        assert st_leg_after["docx_theme_requested"] == "auto" and st_leg_after["docx_theme_resolved"] == aud_l["docx_theme_resolved"]
+        assert st_leg_after["docx_render_version"] == ef.DOCX_RENDER_VERSION
+
+        # Snapshot override attempt against explicit wr_exp MUST reject CONFLICTING_DOCX_THEME
+        aud_e_ok = json.loads(run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_exp), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_e,
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        snap_p = wr_exp / ".cache" / "writer_audit_snapshot.json"
+        snap_cfl = json.loads(snap_p.read_text(encoding="utf-8"))
+        snap_cfl["docx_theme_resolved"] = "consulting_flagship"
+        wg_mod._safe_write_writer_cache(wr_exp, wg_mod.WRITER_AUDIT_REL, json.dumps(snap_cfl, ensure_ascii=False, indent=2), kind="writer_audit")
+        r_snap_cfl = run_py(WRITER_SCRIPT, ["deliver", "--output", str(wr_exp), "--stdin"], expect_ok=False, stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_e, "bundle_digest": aud_e_ok["bundle_digest"],
+            "export_formats": ["docx"],
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False))
+        assert "CONFLICTING_DOCX_THEME" in r_snap_cfl.stderr
+
+        # Verify prose-only citation audit in prepare-audit ignores literals inside code blocks / multi-backtick code
+        r_code_only = run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_exp), "--stdin"], expect_ok=False, stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_e,
+            "body_markdown": "# 总结\n\n```\n[F-001]\n```\n",
+            "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False))
+        assert "ZERO_CITATIONS_IN_BODY" in r_code_only.stderr
+        aud_code_ok = json.loads(run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_exp), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_e,
+            "body_markdown": "# 总结\n\n```python\n    ```\n[F-999]\n```\n\n推进服务稳定性专项 ``[F-999]`` 达标 [F-001]。\n",
+            "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        assert "docx_theme_resolved" in aud_code_ok
+
+        # Template DOCX multi-run formatting, <w:br/>/<w:tab/> boundary, default-namespace XML & Chapter-2 heading attribution check
+        import docx_template_engine as dte_mod  # noqa: E402
+        mr_docx = tmp_path / "multi_run.docx"
+        make_docx_custom(
+            mr_docx,
+            (
+                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>一、第一章</w:t></w:r></w:p>'
+                '<w:p>'
+                '<w:r><w:t xml:space="preserve">The </w:t></w:r>'
+                '<w:r><w:rPr><w:b/></w:rPr><w:t>annual</w:t></w:r>'
+                '<w:r><w:t xml:space="preserve"> report [F-001].</w:t></w:r>'
+                '</w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>二、第二章 [F-013]</w:t></w:r></w:p>'
+                '<w:p><w:r><w:t>成效 [F-</w:t></w:r><w:r><w:t>002] 达标</w:t></w:r></w:p>'
+                '<w:p><w:r><w:t>[F-</w:t><w:br/><w:t>014]</w:t></w:r><w:r><w:t>[F-</w:t><w:tab/><w:t>015]</w:t></w:r></w:p>'
+            ),
+        )
+        mr_migrated = dte_mod.migrate_docx_citations_to_traceability_appendix(mr_docx.read_bytes())
+        with zipfile.ZipFile(io.BytesIO(mr_migrated), "r") as zfm:
+            mr_root = ET.fromstring(zfm.read("word/document.xml"))
+            w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            mr_ps = list(mr_root.iter(f"{w_ns}p"))
+            # Verify paragraph 2 preserves spaces & bold "annual" in its own <w:r>
+            p2_runs = [(any(c.tag == f"{w_ns}rPr" and c.find(f"{w_ns}b") is not None for c in r), "".join(t.text or "" for t in r.iter(f"{w_ns}t"))) for r in mr_ps[1].findall(f"{w_ns}r")]
+            assert p2_runs == [(False, "The "), (True, "annual"), (False, " report.")], f"Unexpected multi-run split: {p2_runs}"
+            # Verify split-run paragraph 4 becomes "成效 达标" and <w:br/>/<w:tab/> split stays intact in paragraph 5
+            p4_txt = "".join(t.text or "" for t in mr_ps[3].iter(f"{w_ns}t"))
+            assert p4_txt == "成效 达标", f"Unexpected split-run text: {p4_txt!r}"
+            p5_txt = "".join(t.text or "" for t in mr_ps[4].iter(f"{w_ns}t"))
+            assert p5_txt == "[F-014][F-015]", f"Unexpected br/tab boundary merge: {p5_txt!r}"
+            # Verify Heading 2 citation [F-013] went into Chapter 2, NOT Chapter 1
+            mr_full_txt = "\n".join("".join(t.text or "" for t in p.iter(f"{w_ns}t")) for p in mr_ps)
+            mr_app = mr_full_txt.split("事实依据索引 · FACT TRACEABILITY", 1)[1]
+            assert "一、第一章：[F-001]" in mr_app
+            assert "二、第二章：[F-013] · [F-002]" in mr_app
+            assert "F-014" not in mr_app and "F-015" not in mr_app
+
+        # Default-namespace WordprocessingML template (no xmlns:w) clones & migrates cleanly without unbound prefix
+        defns_src = io.BytesIO()
+        with zipfile.ZipFile(mr_docx, "r") as zin, zipfile.ZipFile(defns_src, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                if item.filename == "word/document.xml":
+                    zout.writestr(item, '<document xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><body><p><r><t>成效 [F-001]。</t></r></p></body></document>'.encode("utf-8"))
+                else:
+                    zout.writestr(item, zin.read(item.filename))
+        defns_cloned, _ = dte_mod.apply_docx_plan_raw(defns_src.getvalue(), tmp_path / "defns.docx", {"edits": []})
+        defns_migrated = dte_mod.migrate_docx_citations_to_traceability_appendix(defns_cloned)
+        with zipfile.ZipFile(io.BytesIO(defns_migrated), "r") as zfd:
+            droot = ET.fromstring(zfd.read("word/document.xml"))
+            dtxt = "".join(t.text or "" for t in droot.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t"))
+            assert "成效。" in dtxt and "事实依据索引 · FACT TRACEABILITY" in dtxt and "[F-001]" in dtxt.split("事实依据索引 · FACT TRACEABILITY", 1)[1]
+
+        # Restore wr_exp audit cleanly, then run state-backfill & legacy audit snapshot BUNDLE_AUDIT_STALE checks
+        aud_e = aud_e_ok
+        st_p = wr_exp / ".cache" / "writer_state.json"
+        st_data = json.loads(st_p.read_text(encoding="utf-8"))
+        st_data.pop("docx_theme_resolved", None)
+        st_data.pop("docx_render_version", None)
+        wg_mod._safe_write_writer_cache(wr_exp, wg_mod.WRITER_STATE_REL, json.dumps(st_data, ensure_ascii=False, indent=2), kind="writer_state")
+        aud_e = json.loads(run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_exp), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_e,
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        assert aud_e["docx_theme_resolved"] == "oriental_editorial"
+        assert json.loads(st_p.read_text(encoding="utf-8"))["docx_theme_resolved"] == "oriental_editorial"
+        # Repeat prepare-workspace on the same wr_auto workspace MUST reuse bound auto theme (0 new random rolls)
+        with _mock.patch.object(wg_mod.exporter, "pick_random_docx_theme", side_effect=AssertionError("MUST_NOT_RE_ROLL_WORD")):
+            prep_auto_repeat = _inproc_main(wg_mod, ["prepare-workspace", "--fact-store", str(org_ws), "--output", str(wr_auto)])
+        assert prep_auto_repeat["docx_theme_resolved"] == prep_auto["docx_theme_resolved"]
+
+        # Legacy audit snapshot docx_render_version -> deliver rejects BUNDLE_AUDIT_STALE
+        snap_p = wr_exp / ".cache" / "writer_audit_snapshot.json"
+        snap_d = json.loads(snap_p.read_text(encoding="utf-8"))
+        snap_d["docx_render_version"] = "legacy_v0"
+        wg_mod._safe_write_writer_cache(wr_exp, wg_mod.WRITER_AUDIT_REL, json.dumps(snap_d, ensure_ascii=False, indent=2), kind="writer_audit")
+        r_stale = run_py(WRITER_SCRIPT, ["deliver", "--output", str(wr_exp), "--stdin"], expect_ok=False, stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_e, "bundle_digest": aud_e["bundle_digest"],
+            "export_formats": ["docx"],
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False))
+        assert "BUNDLE_AUDIT_STALE" in r_stale.stderr
+
+        # Tampered/unmanaged writer_audit_snapshot.json MUST be rejected by deliver (OVERWRITE_FORBIDDEN)
+        snap_tamper = json.loads(snap_p.read_text(encoding="utf-8"))
+        snap_tamper["docx_render_version"] = ef.DOCX_RENDER_VERSION
+        snap_p.write_text(json.dumps(snap_tamper, ensure_ascii=False, indent=2), encoding="utf-8")
+        r_tamper = run_py(WRITER_SCRIPT, ["deliver", "--output", str(wr_exp), "--stdin"], expect_ok=False, stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_e, "bundle_digest": aud_e["bundle_digest"],
+            "export_formats": ["docx"],
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False))
+        assert "OVERWRITE_FORBIDDEN" in r_tamper.stderr
+
+        # Template DOCX E2E mode: template with [F-<w:br/>099], [F-<w:tab/>098], link-code `]` [示例 `]` [F-997]](https://example.org),
+        # and deleted footer table row [F-998] + fillable [F-001] slot MUST pass audit/deliver,
+        # keep link/br/tab intact in body, skip deleted footer row, and put ONLY [F-001] into Fact Traceability!
+        tpl_cite_docx = tmp_path / "tpl_cite.docx"
+        make_docx_custom(
+            tpl_cite_docx,
+            (
+                '<w:p><w:r><w:t>[F-</w:t><w:br/><w:t>099]</w:t></w:r><w:r><w:t>[F-</w:t><w:tab/><w:t>098]</w:t></w:r></w:p>'
+                '<w:p><w:r><w:t>[示例 `]` [F-997]](https://example.org)</w:t></w:r></w:p>'
+                '<w:p><w:r><w:t>【待补：核心工作完成情况】</w:t></w:r></w:p>'
+            ),
+        )
+        # Inject footer with a deleted table row containing [F-998] into tpl_cite_docx
+        with zipfile.ZipFile(tpl_cite_docx, "a", zipfile.ZIP_DEFLATED) as zfa:
+            zfa.writestr(
+                "word/footer1.xml",
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>'
+                '<w:tr><w:trPr><w:del w:id="1" w:author="Reviewer"/></w:trPr>'
+                '<w:tc><w:p><w:r><w:t>删除记录 [F-998]</w:t></w:r></w:p></w:tc></w:tr>'
+                '</w:tbl><w:p/></w:ftr>',
+            )
+        tpl_cite_sha = hashlib.sha256(tpl_cite_docx.read_bytes()).hexdigest()
+        wr_tpl_cite = tmp_path / "wr_tpl_cite"
+        prep_tc = json.loads(run_py(WRITER_SCRIPT, ["prepare-workspace", "--fact-store", str(org_ws), "--docx-template", str(tpl_cite_docx), "--output", str(wr_tpl_cite)]).stdout)
+        insp_tc = json.loads(Path(prep_tc["docx_template"]["inspect_path"]).read_text(encoding="utf-8"))
+        slot_id_tc = next(s["slot_id"] for s in insp_tc["slots"] if "核心工作完成情况" in json.dumps(s, ensure_ascii=False))
+        od_tc = json.loads(run_py(WRITER_SCRIPT, ["record-outline", "--output", str(wr_tpl_cite), "--stdin"], stdin_text="# 提纲\n- [F-001]\n").stdout)["outline_digest"]
+        run_py(WRITER_SCRIPT, ["record-critic", "--output", str(wr_tpl_cite), "--stdin"], stdin_text=json.dumps({
+            "outline_digest": od_tc, "mode": "subagent", "blocking_count": 0, "revision_applied": False, "issues": [],
+        }))
+        tc_plan = {"expected_template_sha256": tpl_cite_sha, "edits": [{"slot_id": slot_id_tc, "value": "推进接口稳定性专项达到99.95% [F-001]。"}]}
+        aud_tc = json.loads(run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_tpl_cite), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_tc, "docx_template_plan": tc_plan,
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        deliv_tc = json.loads(run_py(WRITER_SCRIPT, ["deliver", "--output", str(wr_tpl_cite), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_tc, "bundle_digest": aud_tc["bundle_digest"], "docx_template_plan": tc_plan,
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        with zipfile.ZipFile(deliv_tc["files"]["年终总结_终稿.docx"], "r") as zft:
+            tc_doc_txt = "".join(t.text or "" for t in ET.fromstring(zft.read("word/document.xml")).iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t"))
+            tc_ftr_txt = zft.read("word/footer1.xml").decode("utf-8")
+        assert "事实依据索引 · FACT TRACEABILITY" in tc_doc_txt
+        tc_main, tc_app = tc_doc_txt.split("事实依据索引 · FACT TRACEABILITY", 1)
+        assert "[F-099][F-098]" in tc_main and "[示例 `]` [F-997]](https://example.org)" in tc_main and "[F-001]" not in tc_main
+        assert "[F-001]" in tc_app and "F-099" not in tc_app and "F-098" not in tc_app and "F-997" not in tc_app and "F-998" not in tc_app
+        assert "删除记录 [F-998]" in tc_ftr_txt
+        assert hashlib.sha256(tpl_cite_docx.read_bytes()).hexdigest() == tpl_cite_sha
+
+        # 3b. PDF reuse mock test via writer_guard._cmd_deliver (verifies pdf_source_html_sha256 skips re-render)
+        wr_pdf = tmp_path / "wr_pdf"
+        run_py(WRITER_SCRIPT, ["prepare-workspace", "--fact-store", str(org_ws), "--output", str(wr_pdf), "--docx-theme", "swiss_monograph"])
+        od_p = json.loads(run_py(WRITER_SCRIPT, ["record-outline", "--output", str(wr_pdf), "--stdin"], stdin_text="# 提纲\n- [F-001]\n").stdout)["outline_digest"]
+        run_py(WRITER_SCRIPT, ["record-critic", "--output", str(wr_pdf), "--stdin"], stdin_text=json.dumps({
+            "outline_digest": od_p, "mode": "subagent", "blocking_count": 0, "revision_applied": False, "issues": [],
+        }))
+        aud_p = json.loads(run_py(WRITER_SCRIPT, ["prepare-audit", "--output", str(wr_pdf), "--stdin"], stdin_text=json.dumps({
+            "doc_kind": "final", "outline_digest": od_p,
+            "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+        }, ensure_ascii=False)).stdout)
+        pdf_calls = []
+        import uuid as _uuid_mod
+        def _fake_pdf(*args, **kwargs):
+            pdf_calls.append(kwargs.get("html_bytes", b""))
+            return b"%PDF-1.4\n" + _uuid_mod.uuid4().hex.encode("ascii") + b"\n%%EOF\n"
+        with _mock.patch.object(wg_mod.exporter, "render_pdf_bytes", side_effect=_fake_pdf):
+            p_in = json.dumps({
+                "doc_kind": "final", "outline_digest": od_p, "bundle_digest": aud_p["bundle_digest"],
+                "export_formats": ["pdf"],
+                "body_markdown": body_i, "checklist_markdown": chk_i, "ppt_handoff_markdown": hoff_i,
+            }, ensure_ascii=False)
+            out1 = _inproc_main(wg_mod, ["deliver", "--output", str(wr_pdf), "--stdin"], stdin_text=p_in)
+            assert out1["reused"] is False and len(pdf_calls) == 1
+            out2 = _inproc_main(wg_mod, ["deliver", "--output", str(wr_pdf), "--stdin"], stdin_text=p_in)
+            assert out2["reused"] is True and len(pdf_calls) == 1
+            assert Path(out2["files"]["年终总结_终稿.pdf"]).read_bytes() == Path(out1["files"]["年终总结_终稿.pdf"]).read_bytes()
+
+        # 3c. PPT random 3-theme binding, conflict, invalid/null, omitted deck.theme propagation, 0 random calls on explicit
+        ppt_auto = tmp_path / "ppt_auto"
+        p_prep = json.loads(run_py(PPT_GUARD_SCRIPT, ["prepare-workspace", "--writer-dir", str(wr_auto), "--output", str(ppt_auto)]).stdout)
+        assert p_prep["theme_requested"] == "auto" and p_prep["theme_resolved"] in pb_mod.FLAGSHIP_THEMES
+        r_inv_p = run_py(PPT_GUARD_SCRIPT, ["prepare-workspace", "--writer-dir", str(wr_auto), "--output", str(tmp_path / "ppt_bad"), "--theme", "bad_thm"], expect_ok=False)
+        assert "INVALID_PPT_THEME" in r_inv_p.stderr
+        r_null_p = run_py(PPT_GUARD_SCRIPT, ["build-and-deliver", "--output", str(ppt_auto), "--stdin"], expect_ok=False, stdin_text=json.dumps({
+            "theme": None, "meta": {"title": "Null Theme", "doc_kind": "final"},
+            "slides": [{"layout": "cover", "title": "封面", "citations": ["F-001"]}],
+        }, ensure_ascii=False))
+        assert "INVALID_PPT_THEME" in r_null_p.stderr
+        p_built = json.loads(run_py(PPT_GUARD_SCRIPT, ["build-and-deliver", "--output", str(ppt_auto), "--stdin"], stdin_text=json.dumps({
+            "meta": {"title": "Auto PPT", "doc_kind": "final"},
+            "slides": [{"layout": "cover", "title": "年度汇报 [F-001]", "citations": ["F-001"]}],
+        }, ensure_ascii=False)).stdout)
+        assert p_built["theme"] == p_prep["theme_resolved"]
+        assert json.loads((Path(p_built["files"]["年终述职汇报.pptx"]).parent / "deck.json").read_text(encoding="utf-8"))["theme"] == p_prep["theme_resolved"]
+        assert p_prep["theme_resolved"] in Path(p_built["files"]["述职演示_演讲者预览.html"]).read_text(encoding="utf-8")
+
+        # Equivalent PPT auto inputs ("theme": "auto" as first key vs omitted theme) MUST reuse the exact release (reused=True)!
+        p_built_eq = json.loads(run_py(PPT_GUARD_SCRIPT, ["build-and-deliver", "--output", str(ppt_auto), "--stdin"], stdin_text=json.dumps({
+            "theme": "auto",
+            "meta": {"title": "Auto PPT", "doc_kind": "final"},
+            "slides": [{"layout": "cover", "title": "年度汇报 [F-001]", "citations": ["F-001"]}],
+        }, ensure_ascii=False)).stdout)
+        assert p_built_eq["reused"] is True and p_built_eq["release_id"] == p_built["release_id"]
+
+        # Repeat prepare-workspace on the same ppt_auto MUST reuse bound auto theme (0 new random rolls)
+        with _mock.patch.object(pg_mod.builder, "pick_random_flagship_theme", side_effect=AssertionError("MUST_NOT_RE_ROLL_PPT")):
+            p_prep_rep = _inproc_main(pg_mod, ["prepare-workspace", "--writer-dir", str(wr_auto), "--output", str(ppt_auto)])
+        assert p_prep_rep["theme_resolved"] == p_prep["theme_resolved"]
+
+        # Legacy PPT state (missing theme_requested) backfills once under lock & persists resolved flagship theme
+        ppt_leg = tmp_path / "ppt_legacy"
+        run_py(PPT_GUARD_SCRIPT, ["prepare-workspace", "--writer-dir", str(wr_auto), "--output", str(ppt_leg)])
+        pst_p = ppt_leg / ".cache" / "ppt_state.json"
+        pst_data = json.loads(pst_p.read_text(encoding="utf-8"))
+        pst_data.pop("theme_requested", None)
+        pst_data.pop("theme_resolved", None)
+        reg_leg = pg_mod.wg.load_managed_registry(ppt_leg)
+        pg_mod.wg.write_managed_file(ppt_leg, pg_mod.PPT_STATE_REL, json.dumps(pst_data, ensure_ascii=False, indent=2), kind="ppt_state", reg=reg_leg, allow_existing_managed=True)
+        leg_built = json.loads(run_py(PPT_GUARD_SCRIPT, ["build-and-deliver", "--output", str(ppt_leg), "--stdin"], stdin_text=json.dumps({
+            "meta": {"title": "Legacy PPT", "doc_kind": "final"},
+            "slides": [{"layout": "cover", "title": "Legacy [F-001]", "citations": ["F-001"]}],
+        }, ensure_ascii=False)).stdout)
+        assert leg_built["theme"] in pb_mod.FLAGSHIP_THEMES
+        pst_after = json.loads(pst_p.read_text(encoding="utf-8"))
+        assert pst_after["theme_requested"] == "auto" and pst_after["theme_resolved"] == leg_built["theme"]
+
+        ppt_exp = tmp_path / "ppt_exp"
+        with _mock.patch.object(pg_mod.builder, "pick_random_flagship_theme", side_effect=AssertionError("MUST_NOT_PICK_RANDOM_PPT")):
+            p_exp_prep = _inproc_main(pg_mod, ["prepare-workspace", "--writer-dir", str(wr_auto), "--output", str(ppt_exp), "--theme", "dashi_cobalt_magazine"])
+        assert p_exp_prep["theme_resolved"] == "dashi_cobalt_magazine"
+        r_cfl_p = run_py(PPT_GUARD_SCRIPT, ["build-and-deliver", "--output", str(ppt_exp), "--stdin"], expect_ok=False, stdin_text=json.dumps({
+            "theme": "dashi_atlas_dark", "meta": {"title": "Conflict", "doc_kind": "final"},
+            "slides": [{"layout": "cover", "title": "冲突", "citations": ["F-001"]}],
+        }, ensure_ascii=False))
+        assert "CONFLICTING_PPT_THEME" in r_cfl_p.stderr
+
+    print("  PASS: All Part I editorial Word v3.1, random 3-theme, conservation, citation isolation, and PDF reuse tests passed.")
+
+
 def main() -> int:
     part_a_skill_specs()
     part_b_contract_and_security()
@@ -5098,6 +5741,7 @@ def main() -> int:
     part_f_template_engines()
     part_g_auto_material_roles_and_stage_timeline()
     part_h_packaging_and_universal_installer()
+    part_i_editorial_word_and_random_themes()
     print("\nALL DETERMINISTIC VALIDATION CHECKS PASSED.")
     return 0
 

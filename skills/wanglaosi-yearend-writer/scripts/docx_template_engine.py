@@ -661,6 +661,12 @@ def _collect_active_word_text(node: ET.Element, out: List[str]) -> None:
         return
     if ln == "tr" and _tr_is_deleted(node):
         return
+    if ln in ("br", "cr"):
+        out.append("\n")
+        return
+    if ln == "tab":
+        out.append("\t")
+        return
     if ln == "t" and node.text:
         out.append(node.text)
         return
@@ -1011,6 +1017,305 @@ def apply_docx_plan(template_path: Path, plan: Dict[str, Any], out_path: Path) -
         "output": str(out_path),
         **res,
     }
+
+
+def _iter_active_para_t_segments(p_el: ET.Element) -> List[List[ET.Element]]:
+    """
+    Collect active visible <w:t> elements grouped by inline breaks (<w:br/>, <w:cr/>, <w:tab/>),
+    skipping deleted nodes and complex/simple field instruction regions.
+    """
+    segments: List[List[ET.Element]] = [[]]
+    in_instr = False
+
+    def _walk(node: ET.Element) -> None:
+        nonlocal in_instr
+        ln = ox.local_name(node.tag)
+        if ln in _DOCX_SKIP_SUBTREES:
+            return
+        if ln == "tr" and _tr_is_deleted(node):
+            return
+        if ln in ("br", "cr", "tab", "drawing", "pict", "object"):
+            if segments[-1]:
+                segments.append([])
+            return
+        if ln == "fldChar":
+            ft = ox.attr_local(node, "fldCharType")
+            if ft == "begin":
+                in_instr = True
+            elif ft in ("separate", "end"):
+                in_instr = False
+            if segments[-1]:
+                segments.append([])
+            return
+        if ln == "t" and not in_instr:
+            segments[-1].append(node)
+            return
+        for ch in node:
+            _walk(ch)
+
+    _walk(p_el)
+    return [seg for seg in segments if seg]
+
+
+def _is_section_heading_para(p_el: ET.Element) -> bool:
+    for _, ch in ox.iter_element_children(p_el):
+        if ox.local_name(ch.tag) == "pPr":
+            for _, sub in ox.iter_element_children(ch):
+                sln = ox.local_name(sub.tag)
+                if sln == "pStyle":
+                    sv = str(ox.attr_local(sub, "val") or "").lower()
+                    if any(k in sv for k in ("heading1", "heading2", "heading 1", "heading 2", "标题1", "标题2", "title")) or sv in ("1", "2"):
+                        return True
+                elif sln == "outlineLvl":
+                    ov = str(ox.attr_local(sub, "val") or "")
+                    if ov in ("0", "1"):
+                        return True
+    return False
+
+
+def _iter_active_paragraphs(node: ET.Element):
+    """Yield active <w:p> elements recursively, skipping deleted rows and OOXML skip subtrees."""
+    ln = ox.local_name(node.tag)
+    if ln in _DOCX_SKIP_SUBTREES:
+        return
+    if ln == "tr" and _tr_is_deleted(node):
+        return
+    if ln == "p":
+        yield node
+        return
+    for _, ch in ox.iter_element_children(node):
+        yield from _iter_active_paragraphs(ch)
+
+
+def migrate_docx_citations_to_traceability_appendix(docx_bytes: bytes) -> bytes:
+    """
+    Strip inline [F-xxx] fact citations from cloned template .docx main reading flow
+    and append a per-section '事实依据索引 · FACT TRACEABILITY' index at the end of body.
+    Uses the exact same active-paragraph traversal and citation matcher as extract_docx_citation_ids().
+    Never touches any source template file.
+    """
+    import export_formats as exporter  # noqa: E402
+
+    modified_parts: Dict[str, bytes] = {}
+    sec_labels: List[str] = ["文档正文"]
+    sec_buckets: List[List[str]] = [[]]
+    cur_sec_idx = 0
+
+    def _add_ids(idx: int, ids: List[str]) -> None:
+        b = sec_buckets[idx]
+        for fid in ids:
+            if fid not in b:
+                b.append(fid)
+
+    def _apply_span_deletions(t_els: List[ET.Element], del_spans: List[Tuple[int, int]]) -> str:
+        """Delete exact [s, e) spans across active <w:t> runs, keeping every run's formatting & boundary spaces intact."""
+        pos = 0
+        out_parts: List[str] = []
+        for t in t_els:
+            txt = t.text or ""
+            r_start = pos
+            r_end = pos + len(txt)
+            pos = r_end
+            if not txt:
+                continue
+            kept_chunks: List[str] = []
+            cur = r_start
+            for ds, de in del_spans:
+                if de <= cur:
+                    continue
+                if ds >= r_end:
+                    break
+                if ds > cur:
+                    kept_chunks.append(txt[cur - r_start : ds - r_start])
+                cur = max(cur, de)
+            if cur < r_end:
+                kept_chunks.append(txt[cur - r_start :])
+            new_txt = "".join(kept_chunks)
+            if new_txt != txt:
+                t.text = new_txt
+                if new_txt.startswith((" ", "\t")) or new_txt.endswith((" ", "\t")):
+                    t.attrib["xml:space"] = "preserve"
+            out_parts.append(new_txt)
+        return "".join(out_parts)
+
+    def _clean_para(p_el: ET.Element, target_idx: int) -> Tuple[bool, str]:
+        t_segs = _iter_active_para_t_segments(p_el)
+        if not t_segs:
+            return False, ""
+        any_changed = False
+        cleaned_segs: List[str] = []
+        for t_els in t_segs:
+            raw_txt = "".join(t.text or "" for t in t_els)
+            if "[F-" not in raw_txt:
+                cleaned_segs.append(raw_txt)
+                continue
+            del_spans, ids_all = exporter.find_citation_del_spans_and_ids(raw_txt)
+            if not ids_all:
+                cleaned_segs.append(raw_txt)
+                continue
+            _add_ids(target_idx, ids_all)
+            cleaned_all = _apply_span_deletions(t_els, del_spans)
+            cleaned_segs.append(cleaned_all)
+            any_changed = True
+        return any_changed, " ".join(s.strip() for s in cleaned_segs if s.strip())
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf_in:
+        names = set(zf_in.namelist())
+
+        if "word/document.xml" in names:
+            doc_root, doc_decl = ox.parse_raw_xml(zf_in.read("word/document.xml"))
+            w_ns_uri = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            w_pfx = ox.get_prefix(doc_root, "w")
+            need_w_xmlns = f"xmlns:{w_pfx}" not in doc_root.attrib
+            body_el = None
+            for _, ch in ox.iter_element_children(doc_root):
+                if ox.local_name(ch.tag) == "body":
+                    body_el = ch
+                    break
+            target_container = body_el if body_el is not None else doc_root
+            doc_changed = False
+
+            for node in _iter_active_paragraphs(target_container):
+                if _is_section_heading_para(node):
+                    t_segs_h = _iter_active_para_t_segments(node)
+                    clean_h_parts = [
+                        exporter.strip_fact_citations_for_reading("".join(t.text or "" for t in seg))[0].strip()
+                        for seg in t_segs_h
+                    ]
+                    clean_h = " ".join(p for p in clean_h_parts if p).strip()
+                    if clean_h:
+                        if sec_buckets[cur_sec_idx]:
+                            cur_sec_idx = len(sec_labels)
+                            sec_labels.append(clean_h)
+                            sec_buckets.append([])
+                        elif cur_sec_idx == 0 and sec_labels[0] == "文档正文":
+                            sec_labels[0] = clean_h
+                        else:
+                            cur_sec_idx = len(sec_labels)
+                            sec_labels.append(clean_h)
+                            sec_buckets.append([])
+                changed, _ = _clean_para(node, cur_sec_idx)
+                if changed:
+                    doc_changed = True
+
+            extra_parts = sorted(
+                n for n in names
+                if (n.startswith("word/header") or n.startswith("word/footer") or n in ("word/footnotes.xml", "word/endnotes.xml"))
+                and n.endswith(".xml")
+            )
+            if extra_parts:
+                aux_idx = len(sec_labels)
+                sec_labels.append("页眉页脚与附注")
+                sec_buckets.append([])
+                for ep in extra_parts:
+                    eroot, edecl = ox.parse_raw_xml(zf_in.read(ep))
+                    ep_changed = False
+                    for el in _iter_active_paragraphs(eroot):
+                        ch_ok, _ = _clean_para(el, aux_idx)
+                        if ch_ok:
+                            ep_changed = True
+                    if ep_changed:
+                        e_bytes = ox.serialize_raw_xml(eroot, edecl)
+                        ox.validate_xml_bytes(e_bytes)
+                        modified_parts[ep] = e_bytes
+
+            nonempty_secs = [(sec_labels[i], sec_buckets[i]) for i in range(len(sec_labels)) if sec_buckets[i]]
+            if nonempty_secs:
+                # Insert compact appendix right before trailing w:sectPr in w:body
+                insert_pos = len(list(target_container))
+                for idx_c, child in enumerate(list(target_container)):
+                    if ox.local_name(child.tag) == "sectPr":
+                        insert_pos = idx_c
+                        break
+
+                def _make_app_para(txt: str, *, bold: bool = False, sz: str = "16", color: str = "64748B", before: str = "0", after: str = "40") -> ET.Element:
+                    p = ET.Element(f"{w_pfx}:p")
+                    if need_w_xmlns:
+                        p.attrib[f"xmlns:{w_pfx}"] = w_ns_uri
+                    ppr = ET.SubElement(p, f"{w_pfx}:pPr")
+                    sp = ET.SubElement(ppr, f"{w_pfx}:spacing")
+                    sp.set(f"{w_pfx}:before", before)
+                    sp.set(f"{w_pfx}:after", after)
+                    r = ET.SubElement(p, f"{w_pfx}:r")
+                    rpr = ET.SubElement(r, f"{w_pfx}:rPr")
+                    if bold:
+                        ET.SubElement(rpr, f"{w_pfx}:b")
+                    col = ET.SubElement(rpr, f"{w_pfx}:color")
+                    col.set(f"{w_pfx}:val", color)
+                    s1 = ET.SubElement(rpr, f"{w_pfx}:sz")
+                    s1.set(f"{w_pfx}:val", sz)
+                    s2 = ET.SubElement(rpr, f"{w_pfx}:szCs")
+                    s2.set(f"{w_pfx}:val", sz)
+                    t = ET.SubElement(r, f"{w_pfx}:t")
+                    t.attrib["xml:space"] = "preserve"
+                    t.text = txt
+                    return p
+
+                app_nodes: List[ET.Element] = [
+                    _make_app_para("事实依据索引 · FACT TRACEABILITY", bold=True, sz="17", color="475569", before="220", after="60")
+                ]
+                for lbl, ids in nonempty_secs:
+                    app_nodes.append(_make_app_para(f"{lbl}：{' · '.join(f'[{fid}]' for fid in ids)}"))
+                for offset, node in enumerate(app_nodes):
+                    target_container.insert(insert_pos + offset, node)
+                doc_changed = True
+
+            if doc_changed:
+                d_bytes = ox.serialize_raw_xml(doc_root, doc_decl)
+                ox.validate_xml_bytes(d_bytes)
+                modified_parts["word/document.xml"] = d_bytes
+
+        if not modified_parts:
+            return docx_bytes
+
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf_out:
+            for item in zf_in.infolist():
+                payload = modified_parts.get(item.filename, zf_in.read(item.filename))
+                zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+                zi.compress_type = item.compress_type
+                zi.external_attr = item.external_attr
+                zf_out.writestr(zi, payload)
+
+    out_bytes = buf.getvalue()
+    with zipfile.ZipFile(io.BytesIO(out_bytes), "r") as zf_chk:
+        assert zf_chk.testzip() is None
+        for pname in modified_parts:
+            ox.validate_xml_bytes(zf_chk.read(pname))
+    return out_bytes
+
+
+def extract_docx_citation_ids(docx_bytes: bytes) -> set[str]:
+    """
+    Extract [F-xxx] fact IDs from active Word XML parts using the exact same
+    segment-aware recognition (respecting <w:br/>, <w:cr/>, <w:tab/>, field codes,
+    and inline protections) as migrate_docx_citations_to_traceability_appendix().
+    """
+    import export_formats as exporter  # noqa: E402
+
+    found: set[str] = set()
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+        names = set(zf.namelist())
+        part_names = ["word/document.xml"] + sorted(
+            n for n in names
+            if (
+                n.startswith("word/header")
+                or n.startswith("word/footer")
+                or n in ("word/footnotes.xml", "word/endnotes.xml")
+            )
+            and n.endswith(".xml")
+        )
+        for pname in part_names:
+            if pname not in names:
+                continue
+            root, _ = ox.parse_raw_xml(zf.read(pname))
+            for p_el in _iter_active_paragraphs(root):
+                for seg in _iter_active_para_t_segments(p_el):
+                    seg_txt = "".join(t.text or "" for t in seg)
+                    if "[F-" in seg_txt:
+                        _, ids = exporter.find_citation_del_spans_and_ids(seg_txt)
+                        found.update(ids)
+    return found
 
 
 def main() -> int:

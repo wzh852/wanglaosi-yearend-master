@@ -32,16 +32,16 @@ license: MIT
 
 先检查当前工作区或上游 Organizer 工作区是否已有事实库；用户已在一条龙指令里说明偏好（或传了模板/目录）时直接继承：
 - **工作区衔接**：承接同一任务刚生成的事实库时传 `--reuse-fact-store` 共用同一个 `年度总结工作区`（仅用户明确要另建独立文件夹时才分开；只读单独引用外部事实库时默认独立新建目录）。
-- **默认配置**（用户未指定时直接采用，不额外追问）：书面年终总结、**务实通用体**（若事实库有 `style_profile` 自动优先参考）、按事实库聚类板块组织。若有用户原稿或 `.docx` 模板一并挂入 `--input-files` / `--docx-template` 只读保护。
+- **默认配置**（用户未指定时直接采用，不额外追问）：书面年终总结、**务实通用体**（若事实库有 `style_profile` 自动优先参考）、按事实库聚类板块组织。若有用户原稿或 `.docx` 模板一并挂入 `--input-files` / `--docx-template` 只读保护；无外部 `.docx` 模板时，引擎默认从三套白底精装版式（`swiss_monograph` 瑞士国际主义白皮书 / `consulting_flagship` 现代旗舰咨询年报 / `oriental_editorial` 当代东方雅致年报）中**随机抽取 1 套**，也可通过 `--docx-theme` 或载荷 `docx_theme` 显式指定。
 
 ## 执行主线
 
 ### 第 0 步：初始化并锁定受保护输入（落盘模式必跑）
 
-若需要落盘保存成果，先调用守门脚本解析工作区并保护源目录、用户原稿及可选 Word 模板（`--fact-store`、`--sources`、`--input-files`、`--docx-template` 按实际传参）：
+若需要落盘保存成果，先调用守门脚本解析工作区并保护源目录、用户原稿及可选 Word 模板（`--fact-store`、`--sources`、`--input-files`、`--docx-template`、`--docx-theme` 按实际传参）：
 
 ```bash
-bash "<SKILL_DIR>/scripts/run_py.sh" "<SKILL_DIR>/scripts/writer_guard.py" prepare-workspace --fact-store "<可选事实库目录>" --output "<可选输出目录>" --input-files "<可选用户原稿路径>" --docx-template "<可选Word模板.docx>"
+bash "<SKILL_DIR>/scripts/run_py.sh" "<SKILL_DIR>/scripts/writer_guard.py" prepare-workspace --fact-store "<可选事实库目录>" --output "<可选输出目录>" --input-files "<可选用户原稿路径>" --docx-template "<可选Word模板.docx>" --docx-theme "<可选，默认auto随机三选一>"
 ```
 
 - 传了 `--docx-template` 时，脚本会只读剖析模板结构并将槽位目录写入 `.cache/docx_template_inspect.json`（也可单独运行 `inspect-template --template "<路径>"` 只读识别）。
@@ -65,6 +65,8 @@ EOF
 ### 第 2 步：起草正文
 
 基于第 1 步记录好的提纲（若用户有主动补充则并入）起草正文：主体与事实严格对齐；若交付工作稿（`draft`），暂缺数据可保留 `【待补：如实际结算金额】`；若按默认直接交付可用终稿（`final`），正文里不留未填的 `【待补`（对缺少依据或有口径争议的数据，改用保守定性表述并把对应核对项写入 `待补充数据与核验清单.md`）。
+
+- **Markdown 排版增强（可选，普通 Markdown 同样完全兼容）**：支持在文首附简易元信息头部（`title`/`subtitle`/`reporter`/`period`/`doc_type`）及在导语后附 `:::kpi`（`值 | 标签 | 备注`）展示核心指标条；无模板导出 `.docx`/`.html`/`.txt`/`.pdf` 时，渲染引擎会自动剥离正文主阅读区里的 `[F-xxx]` 编号并统一收归文末《事实依据索引》（而原始 `.md` 文件完整保留 `[F-xxx]` 供审校）。
 
 ### 第 3 步：个人语气仿写与去 AI 味润色（严格受事实锁定约束）
 

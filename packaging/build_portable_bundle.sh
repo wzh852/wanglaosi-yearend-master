@@ -121,7 +121,7 @@ _check_req_files() {
   done
 }
 _check_req_files "wanglaosi-yearend-organizer" scripts/run_py.sh scripts/run_py.cmd scripts/scan_and_extract.py scripts/fact_store.py scripts/table_audit.py scripts/workspace_guard.py
-_check_req_files "wanglaosi-yearend-writer" scripts/run_py.sh scripts/run_py.cmd scripts/writer_guard.py scripts/docx_template_engine.py scripts/export_formats.py scripts/ooxml_common.py scripts/workspace_guard.py
+_check_req_files "wanglaosi-yearend-writer" scripts/run_py.sh scripts/run_py.cmd scripts/writer_guard.py scripts/docx_template_engine.py scripts/export_formats.py scripts/word_editorial.py scripts/ooxml_common.py scripts/workspace_guard.py
 _check_req_files "wanglaosi-yearend-ppt" THIRD_PARTY_LICENSES.md scripts/run_py.sh scripts/run_py.cmd scripts/ppt_guard.py scripts/ppt_builder.py scripts/ppt_template_engine.py scripts/ooxml_common.py scripts/workspace_guard.py
 
 if [ -n "${REUSE_RUNTIME}" ]; then
@@ -303,7 +303,7 @@ else
   trap 'rm -rf "${UV_STG}"' EXIT
 
   if [ "${TARGET_PLAT}" = "windows-x64" ] || [ "${TARGET_PLAT}" = "linux-x64" ] || [ "${TARGET_PLAT}" = "macos-x86_64" ]; then
-    DL_URL="$(uv python list --all-platforms --only-downloads --output-format json "${PY_VER}" | python3 -B -c '
+    DL_URL="$((uv python list --all-platforms --all-arches --only-downloads --output-format json "${PY_VER}" 2>/dev/null || uv python list --all-platforms --only-downloads --output-format json "${PY_VER}") | python3 -B -c '
 import json, sys
 plat, pyver = sys.argv[1], sys.argv[2]
 os_arch = {
@@ -528,7 +528,7 @@ _verify_staged_skills() {
   for f in run_py.sh run_py.cmd scan_and_extract.py fact_store.py table_audit.py workspace_guard.py; do
     [ -f "${root}/wanglaosi-yearend-organizer/scripts/${f}" ] || return 1
   done
-  for f in run_py.sh run_py.cmd writer_guard.py docx_template_engine.py export_formats.py ooxml_common.py workspace_guard.py; do
+  for f in run_py.sh run_py.cmd writer_guard.py docx_template_engine.py export_formats.py word_editorial.py ooxml_common.py workspace_guard.py; do
     [ -f "${root}/wanglaosi-yearend-writer/scripts/${f}" ] || return 1
   done
   [ -f "${root}/wanglaosi-yearend-ppt/THIRD_PARTY_LICENSES.md" ] || return 1
@@ -1065,7 +1065,7 @@ if not exist "%_SR%\wanglaosi-yearend-master\agents\openai.yaml" exit /b 1
 for %%F in (run_py.sh run_py.cmd scan_and_extract.py fact_store.py table_audit.py workspace_guard.py) do (
   if not exist "%_SR%\wanglaosi-yearend-organizer\scripts\%%F" exit /b 1
 )
-for %%F in (run_py.sh run_py.cmd writer_guard.py docx_template_engine.py export_formats.py ooxml_common.py workspace_guard.py) do (
+for %%F in (run_py.sh run_py.cmd writer_guard.py docx_template_engine.py export_formats.py word_editorial.py ooxml_common.py workspace_guard.py) do (
   if not exist "%_SR%\wanglaosi-yearend-writer\scripts\%%F" exit /b 1
 )
 if not exist "%_SR%\wanglaosi-yearend-ppt\THIRD_PARTY_LICENSES.md" exit /b 1

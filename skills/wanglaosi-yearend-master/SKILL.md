@@ -28,6 +28,7 @@ license: MIT
    - **精确版本锁定**：当用户显式指明某个历史版本的 `ppt_handoff.md`（例如 `写作交付/版本_v1/ppt_handoff.md`）时，必须在 `ppt_guard.py prepare-workspace` 中同时传 `--writer-dir "<Writer工作区>" --writer-release "<用户指定的ppt_handoff.md或版本_v1>"`，并在收到 JSON 回执后核对返回的 `handoff_path` 与用户指定路径完全一致，严禁静默切到最新 `版本_v2`；只有用户手写且不在任何 Writer 工作区内的独立文件才走 `--handoff`。
 
 > **禁止擅自跨步或重复出版本**：子 Skill 返回结果后由主控决定是否推进到下一步；不要既在子 Skill 内自动跳转、又在主控里重跑一遍导致多生成空白版本。
+> **主题透传原则**：无外部模板时，Word 与 PPT 均在各自 `prepare-workspace` 阶段默认从内置 3 套主力主题中随机抽取 1 套（支持同时生成不同风格的 Word 与 PPT）；仅当用户明确指定某种风格时，主控才向 `--docx-theme` 或 `--theme` 传入具体主题 ID，不要替用户硬编码固定主题覆盖随机抽取。
 
 ## 二、按需定位本次所需的子 Skill（绝不扫描 `$HOME` 或胡乱拼路径）
 

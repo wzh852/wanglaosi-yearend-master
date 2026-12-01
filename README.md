@@ -14,8 +14,8 @@
 | --- | --- | --- | --- |
 | **`wanglaosi-yearend-master`** | **唯一默认总控主入口**（MIT） | 接收一句话诉求，自动判断起点与终点并协调下游；缺某项子技能时精确引导 | 路由编排层（不复制代码，保持 MIT / AGPL-3.0 协议清晰） |
 | **`wanglaosi-yearend-organizer`** | **文档整理与事实建库**（MIT） | 杂乱文件夹盘点（内置 `pypdf`/`xlrd`，支持 `.pdf`/`.xls`/`.docx`/`.xlsx`/`.pptx`/`.zip`/识图队列/表格体检算式/个人汇报语气画像） | 工作区根：`facts.jsonl` + `meta.json` + `user_decisions.json`；版本包 `整理交付/版本_vN/`：`年度工作事实库.md`、`年度工作台账.csv`（UTF-8 BOM + 公式隔离）、`文件归类与忽略清单.md` |
-| **`wanglaosi-yearend-writer`** | **述职写作、苛刻纠错与终审导出**（MIT） | 承接事实库与个人汇报语气画像出稿、同模型子 Agent 最多 2 轮苛刻纠错、默认无损导出 Word `.docx`（支持指定 Word `.docx` 模板只读识别与克隆套用，保留分节/页眉/红头/表格，并按需导 HTML/TXT/PDF） | 版本包 `写作交付/版本_vN/`：`年终总结_工作稿/终稿.md`、`.docx`（及可选导出格式/`docx_template_plan.json`）、`待补充数据与核验清单.md`、`ppt_handoff.md` |
-| **`wanglaosi-yearend-ppt`** | **汇报型原生可编辑 PPT 生成**（AGPL-3.0） | 承接 `ppt_handoff.md`（或独立交接稿），零外部依赖内置三套改编自 [大师的 AI 小灶 `dashi-ppt-skill`](https://github.com/chuspeeism/dashi-ppt-skill) 的精装主题（冷白调研/深色图谱/深蓝杂志）直出可编辑 `.pptx`，或只读克隆用户 `.pptx` 模板 + HTML 演讲者预览 | 版本包 `PPT交付/版本_vN/`：`年终述职汇报.pptx`、`述职演示_演讲者预览.html`、`deck.json` / `template_plan.json` |
+| **`wanglaosi-yearend-writer`** | **述职写作、苛刻纠错与终审导出**（MIT） | 承接事实库与个人汇报语气画像出稿、同模型子 Agent 最多 2 轮苛刻纠错、默认无损导出 Word `.docx`（无模板时从 3 套白底获奖级精装版式 `swiss_monograph` / `consulting_flagship` / `oriental_editorial` 随机三选一或显式指定，主阅读区自动清洗 `[F-xxx]` 并收归文末《事实依据索引》；支持指定 Word `.docx` 模板只读识别与克隆套用，保留分节/页眉/红头/表格，并按需导 HTML/TXT/PDF） | 版本包 `写作交付/版本_vN/`：`年终总结_工作稿/终稿.md`、`.docx`（及可选导出格式/`docx_template_plan.json`）、`待补充数据与核验清单.md`、`ppt_handoff.md` |
+| **`wanglaosi-yearend-ppt`** | **汇报型原生可编辑 PPT 生成**（AGPL-3.0） | 承接 `ppt_handoff.md`（或独立交接稿），零外部依赖内置三套改编自 [大师的 AI 小灶 `dashi-ppt-skill`](https://github.com/chuspeeism/dashi-ppt-skill) 的精装主题（冷白调研/深色图谱/深蓝杂志，无模板时随机三选一或显式指定；另兼容三套经典配色）直出可编辑 `.pptx`，或只读克隆用户 `.pptx` 模板 + HTML 演讲者预览 | 版本包 `PPT交付/版本_vN/`：`年终述职汇报.pptx`、`述职演示_演讲者预览.html`、`deck.json` / `template_plan.json` |
 
 ### 为什么不直接“丢一个文件夹给 AI 写总结”？
 1. **文件 `mtime` 是骗人的**：两个月后改一个错别字、微信传一次文件，`mtime` 就会刷新；本套件以**工作事项与业务期间**为主轴，不盲信文件时间。
